@@ -23,9 +23,14 @@ part it replaces, and puts them back when it unloads. What changed in each versi
 
 ## Install
 
-Use the installer from [farplane.org](https://farplane.org/portal/#farplaneui), in the members' section. This folder is
-the source of version 3.39. It has no DLL, and leaves out some files the installer carries because they come from
-the game or from other people's add-ons:
+Download it from the [3.39 release](https://github.com/rhaba/PhoenixXI/releases/tag/farplaneui-v3.39):
+
+- **`FarplaneUI-Setup-3.39.exe`**, the installer. It finds your PhoenixXI folder and sets everything up. It isn't
+  code-signed yet, so Windows may warn you about it; `SHA256SUMS.txt` in the release has its SHA-256.
+- **`FarplaneUI-3.39.zip`**, the same files to copy by hand. `INSTALL.txt` inside has the steps.
+
+This folder is the source of version 3.39. It has no DLL, and leaves out some files the downloads carry, because
+they come from the game or from other people's add-ons:
 
 - the Ember Glass DAT overlay (modified game files)
 - the spell, ability and mob info icons
@@ -93,4 +98,4 @@ Both are plain HTTPS downloads that send nothing about you or your character:
 
 `SHA256SUMS` lists the SHA-256 of all 2961 files here except this page. Its own SHA-256 is `5de109fa8c428a1def1c7572f58b15180c52ad3c8a2c184ddf45f7b41a9063d4`.
 
-`FarplaneUI.dll` 3.39, as the installer puts it in `plugins\`, is `539879140dcafcc4b917a84092cd89534df83da8a01067cbaddd214ae194d878`.
+`FarplaneUI.dll` 3.39, from either download, is `539879140dcafcc4b917a84092cd89534df83da8a01067cbaddd214ae194d878`.

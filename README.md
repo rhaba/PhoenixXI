@@ -36,7 +36,7 @@ Copy an addon's folder from `addons/` into `<Ashita>/addons/`, then `/addon load
 
 Plugins (`plugins/`) are C++ DLLs: copy the `plugins/` and `resources/` folders inside a plugin's
 folder into your Ashita folder, then `/load <name>`. Their source is published alongside the DLL.
-FarplaneUI installs with its own installer; see its page.
+FarplaneUI is the exception: get its installer or ZIP from [Releases](https://github.com/rhaba/PhoenixXI/releases).
 
 ## For reviewers
 
