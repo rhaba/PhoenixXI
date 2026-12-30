@@ -3,305 +3,94 @@
 <!-- staff-approval -->
 ## Approval by staff
 
-| Version | Status | Submitted | Reviewed by | Notes |
-|---|---|---|---|---|
-| 0.11.9 | Pending review | 2026-11-17 |  | Ashita v4 plugin (C++ DLL), source included. Hides and replaces parts of the game UI. One outgoing packet: 0x0F1 (cancel a status effect), only when the player asks for it. Replaces 0.11.0 - 0.11.8 (not yet reviewed). |
+| Version | Status | Reviewed by | Notes |
+|---|---|---|---|
+| 3.39 (released 2026-12-29) | Approved 2026-12-04 | Phoenix staff | The approval covers FarplaneUI as a whole, updates included. |
 
-**Author:** Spongeh, building on the work of the XIUI creators (special thanks to Shuu for the idea of packaging many UI elements into a single load). **Program:** Ashita v4 plugin (C++). **Type:** UI replacement. It reads data the client already has or receives, draws its own interface, and hides the game's own versions of the parts it replaces. The only packet it sends is the game's own "cancel this status effect" request, when the player right-clicks an effect or confirms it in the game's status icon cursor. Starts once the character is logged in; no linkshell is required.
+**Author:** Spongeh, building on the work of the XIUI creators (special thanks to Shuu for the idea of packaging many UI
+elements into a single load). **Program:** Ashita v4 plugin (C++). **Type:** UI replacement.
 <!-- /staff-approval -->
 
 ---
 
 [![FarplaneUI in game (YouTube)](https://img.youtube.com/vi/kyqmKKoRliw/maxresdefault.jpg)](https://www.youtube.com/watch?v=kyqmKKoRliw)
 
-**Video:** [FarplaneUI in game](https://www.youtube.com/watch?v=kyqmKKoRliw)
+**Video:** [FarplaneUI in game](https://www.youtube.com/watch?v=kyqmKKoRliw), recorded with an early version.
 
-A complete UI for the Farplane linkshell on Phoenix, in one Ashita v4 **plugin** (a C++ DLL, not a
-Lua addon), with everything it needs built in. It replaces the bottom of the screen with one glass
-dock:
-
-- **Dock:** chat (with its own input line), minimap, DPS meter, bag gauges, party frames with each
-  member's buffs, and equipment with gil.
-- **Target:** a target bar with the mob's level, detection and weaknesses, plus a mob info window
-  with drops (with rates), steal, respawn and NM placeholders.
-- **Target debuffs:** the debuffs on your target, with time left, just above the target bar.
-- **Target ring:** drawn in the 3D scene with the name, detection and resists. It turns red-orange
-  while your target readies a TP move and violet while it casts.
-- **Timers:** recast timers in the tTimers look, and status icons with their time left. Right-click
-  an icon to cancel that effect.
-- **Utsusemi and Blink:** your shadow count shown around your character, in the style you pick
-  (wisps, diamond, rune ring, smoke, pips or off), and Blink as a shimmer of motes.
-- **Cast ring:** your cast progress as a ring around your feet (or the classic bar).
-- **Controller:** the touchpad opens the settings and the D-pad drives them; the game's status icon
-  cursor cancels effects with confirm.
-- **Other panels:** rest tick timer, XP / points, and a quest tracker that slides in from the right
-  edge.
-
-While FarplaneUI is loaded it hides the game's own versions of those (party list, target frame,
-compass, clock, chat log window, status icons and cast bar). Everything is restored when it unloads.
-
-The UI switches on once your character is logged in. No linkshell is required.
+A complete interface for Final Fantasy XI on Phoenix, in one plugin: party, target, chat, minimap, timers, items,
+equipment, treasure, quests and more, in dock layouts and themes you choose. It hides the game's own version of each
+part it replaces, and puts them back when it unloads. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 
-1. Copy `plugins/FarplaneUI.dll` to `<Ashita>/plugins/`.
-2. Copy `resources/farplaneui/` to `<Ashita>/resources/farplaneui/` (art, fonts, monster data,
-   timer icons).
-3. `/load farplaneui` (or add that line to `scripts/default.txt`).
+Use the installer from [farplane.org](https://farplane.org/portal/#farplaneui), in the members' section. This folder is
+the source of version 3.39. It has no DLL, and leaves out some files the installer carries because they come from
+the game or from other people's add-ons:
 
-It doesn't need any addon. Unload these if you use them, since FarplaneUI covers them: the older
-Lua `farplaneui` addon, `mobdb`, `questtracker` and `ttimers`.
+- the Ember Glass DAT overlay (modified game files)
+- the spell, ability and mob info icons
+- the monster, resistance, NPC and skill-up data generated from the PhoenixXI server's data
+- the fishing cue sounds, from the PhoenixTracker add-on
+
+The plugin builds without them; the features that use them stay empty.
 
 ## Building from source
 
-Visual Studio 2022 (Desktop development with C++), CMake 3.22+, and the Ashita v4 SDK. Set
-`ASHITA4_SDK_PATH` to your `<Ashita>/plugins/sdk` folder, open this folder in Visual Studio and
-build **x86 Release**, or from a Developer Command Prompt (x86):
+Visual Studio 2022 with Desktop development with C++, then from any shell in this folder:
 
 ```
-cmake --preset x86-Release
-cmake --build out/build/x86-Release
+pwsh -File tools/check.ps1
 ```
 
-The DLL is written to `bin/`. Builds are deterministic only up to the compiler version, so compare
-the published `plugins/FarplaneUI.dll` against the SHA-256 below rather than a rebuild.
+It builds the x86 Release DLL into `bin/` and runs the tests. One test, `skillup`, fails here because it reads the skill-up
+data left out above. If `C:\PhoenixXI\plugins` exists, the build also copies the DLL there; to stop that, configure once
+with `cmake --preset x86-Release -DFARPLANEUI_DEPLOY_DIR=`. The Ashita SDK headers are in `Ashita/plugins/sdk`; set
+`ASHITA4_SDK_PATH` to that folder's full path.
 
-### Built-in data
+## License
 
-- `src/data/quest_db.hpp` (compiled in) is generated by `tools/gen_quest_db.cpp` from
-  questtracker's `data/` (quest steps from PhoenixXI's LandSandBoat quest scripts, GPL-3.0).
-- `resources/farplaneui/mobdb/*.dat` are generated by `tools/gen_mobdb.cpp` from the mobdb addon's
-  `data/`, `zonedata/`, `nmdata.lua` and `thtable.lua` (2.x server data from PhoenixXI /
-  LandSandBoat).
-- `src/data/party_recasts.hpp` holds base job ability recasts from the tTimers party fork.
-- `src/data/mob_debuffs.hpp` (compiled in) is generated by `tools/gen_mob_debuffs.py` from the enemybar
-  addon's `handlers/database/debuff_retail.lua` (GPL-3.0, mousseng's XITools; XIUI tables plus
-  LandSandBoat scripts): which status each action puts on a monster, and for how long.
-
-```
-cl /std:c++latest /EHsc /I tools tools/gen_quest_db.cpp tools/luatable.cpp
-gen_quest_db.exe <questtracker>/data src/data/quest_db.hpp
-cl /std:c++latest /EHsc /I tools tools/gen_mobdb.cpp tools/luatable.cpp
-gen_mobdb.exe <mobdb addon folder> resources/farplaneui/mobdb
-```
-
-## Commands
-
-`/fpui` opens the settings window (or the controller's touchpad). Ctrl+R replies to your last tell.
-Ctrl + mouse wheel over the minimap zooms it. `/fpui shadows style <name>` picks the Utsusemi display
-(`none` turns it off), `/fpui castbar style ring|bar|both` the cast display, and
-`/fpui pad bind <action>` sets a controller button. `/fpui native` lists what it hides in the game's UI and
-`/fpui native all off` stops all of that hiding. See the settings window for everything else.
-
-## Credits
-
-- XIUI and all of its creators: much of FarplaneUI's approach to replacing the game's HUD follows
-  their work. Special thanks to **Shuu**, whose XIUI showed a creative way to package many
-  different UI elements together in a single load.
-- Quest steps: questtracker (Spongeh), from PhoenixXI's LandSandBoat quest scripts (GPL-3.0).
-- Monster data: mobdb (ThornyFFXI, MIT) and its 2.x server data from PhoenixXI / LandSandBoat.
-- Timers look and party recast data: tTimers (Thorny, MIT), party fork and Farplane IX skin (Spongeh).
-- DPS damage message list: Parse (Flippant, BSD licence).
-- Target debuff tracking (message ids and durations): enemybar / mousseng's XITools (GPL-3.0).
-- Party / target frame hiding: signatures from atom0s's hideparty addon (Ashita).
-- Native chat log hiding: method from FancyChat (ariel-logos, GPL-3.0).
-- Ember Dock design and art: Farplane.
+FarplaneUI's own code and artwork are under the MIT license in [LICENSE](LICENSE). Other people's parts are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 <!-- for-reviewers -->
 ## For reviewers
 
-This is a plugin, so the source is included next to the DLL (`src/`, built with `CMakeLists.txt`).
-`plugins/FarplaneUI.dll` is the release build of exactly this source (MSVC 2022, x86 Release).
+### What it sends to the server
 
-### Changes since 0.11.0
-0.11.0 - 0.11.8 haven't been reviewed; 0.11.9 replaces them (0.11.5 was a local test build only).
-- **0.11.1, Ctrl+R reply** (`src/modules/mod_chat.cpp`, declarations in `src/modules.hpp`): Ctrl+R
-  (the game's "reply to last tell") opens FarplaneUI's own chat line prefilled with
-  `/t <name of the last player who sent you a tell> ` instead of the game's input bar. The player
-  still types the reply and presses Enter; nothing is sent automatically.
-- **0.11.2, Utsusemi shadow display** (new `src/modules/mod_shadows.cpp`, drawing in
-  `src/worldring.cpp`, shared state in `src/module.hpp`): shows how many Copy Image shadows you have
-  around your own character, in a style the player picks (wisps, diamond, rune ring, smoke, pips or
-  none). The count is read from your own buff list (Copy Image status ids 66 / 444 / 445 / 446), the
-  same buffs the status icons show. It is drawn in the same 3D pass as the target ring, through the
-  existing `SetRenderTarget` hook; no new hook, packet or memory write.
-- **0.11.3:**
-  - **Cancel a status effect (the one outgoing packet).** Right-clicking one of FarplaneUI's
-    status icons, or pressing confirm (Enter / the controller's confirm button) while the game's own
-    status icon cursor is on it, sends packet **0x0F1** with that status id: the game's own "cancel
-    this effect" request, byte for byte what the statustimers addon sends. Only for effects the game
-    marks as cancellable (`IStatusIcon::CanCancel`), and only on that click / press
-    (`src/modules/mod_status.cpp`). The game's cursor position is read from its "menu    buff" menu
-    object (+0x4C).
-  - **Controller navigation of FarplaneUI's settings** (new `src/modules/mod_pad.cpp`, `src/pad.hpp`,
-    `src/cfgui.cpp`): read through Ashita's DirectInput controller callback. While FarplaneUI's
-    settings window is open from the controller, that callback returns TRUE for the D-pad, the
-    buttons and the left stick, so the game doesn't also act on them; released as soon as the window
-    closes. `/fpui pad game on|off` (typed by the player) calls Ashita's
-    `IInputManager::SetDisableGamepad`.
-  - **Display only:** Blink shimmer and a front / behind split for the shadow effects (the front part
-    is drawn as screen-space triangles when the scene is finished: `src/worldring.cpp` `DrawFront`,
-    called from the mask's existing under-UI draw), a cast ring around the player's feet, warning
-    colours on the target ring while the target readies a move or casts, Ctrl + mouse wheel zoom on
-    the minimap (Ashita's mouse callback; TRUE only for that wheel event over the map), the ready
-    check also reading party lines another addon blocked (read only), notifications closing when
-    answered, inventory counts, objects named on the target bar, and the game's target frame left
-    visible for objects and during events.
-- **0.11.4** (display only, reads only):
-  - **The chat steps aside only for a game menu that covers it** (`src/modules/mod_chat.cpp`), instead
-    of for every menu (the auction house hid it). Reads the open menu's rectangle (menu object
-    +0x42..+0x48) and the game's menu resolution: registry values `0037` / `0038` under
-    `HKLM\SOFTWARE\PlayOnline*\SquareEnix\FinalFantasyXI`, read with `RegQueryValueExA` (Ashita answers
-    with the boot profile's `[ffxi.registry]` values). Nothing is written to the registry.
-  - **"Hide in cutscenes" only hides while the game hides its own interface** (`src/modules/common.cpp`
-    `GameInterfaceHidden`, `src/farplaneui.cpp` `InCutscene`), so talking to an NPC (also an event)
-    keeps FarplaneUI up. Reads one byte: statustimers' check, sig
-    `8B4424046A016A0050B9????????E8????????F6D81BC040C3`, object at *(sig + 10), +0xB4.
-- **0.11.6:**
-  - **Game menus that open over the chat are moved to the COMMAND MENU frame** ("Move dialog menus",
-    `src/modules/mod_cmdmenu.cpp`): the same game set-position routine and window list the command
-    menu move already uses (no new hook or signature). Decided once per window from where the game
-    first put it; the game's own log / input windows are never moved; every moved window goes back
-    to the game's position when the option is turned off or the plugin unloads.
-  - **Party rows** (`src/modules/mod_party.cpp`, display only): HP / MP bars with their values, TP
-    line, damage ghost, faded out-of-range members, leader and level sync icons. Leader / sync come
-    from `IParty::GetMemberFlagMask` (0x04 party leader, 0x100 level sync target, as the XivParty
-    addon reads them) and `GetAlliancePartyLeaderServerId1`. The two icons are new PNGs in
-    `resources/farplaneui/ember_dock/icons/`.
-  - **Cast bar** (display only): the "Bar" style draws in the existing resting / auto-attack panel.
-- **0.11.7** (display only, reads only):
-  - **Pet row** under the player's own party row: the pet entity from `IEntity::GetPetTargetIndex` of
-    the player, its name / HP %, and `IPlayer::GetPetMPPercent` / `GetPetTP`. Clicking it sends
-    `/ta <pet>` (player click, like the party rows' `/ta <name>`).
-  - **Menus over the chat:** a window the game moves onto the chat after it opened (the item info
-    box) is moved too.
-  - `/fpui party petlog` (diagnostics, on request): writes the pet fields and the monsters claimed by
-    the player to `<Ashita>/logs/farplaneui_pet.log`.
-- **0.11.8** (display only, reads only):
-  - **Debuffs on the target** (new `src/modules/mod_mobfx.cpp`): icons with time left above the target
-    bar, worked out from the action (0x028) and battle message (0x029) packets: a "status on" message
-    adds a status, a "wears off" or death message removes it, a timer ends it. Message ids and the
-    durations come from the enemybar addon (GPL-3.0, from mousseng's XITools), compiled in as
-    `src/data/mob_debuffs.hpp`, generated by `tools/gen_mob_debuffs.py`.
-  - **Menus moved off the dock:** only windows that open in the lower half of the screen over the dock
-    are moved (a tall list reaching down from the top is left alone), never off screen; a window whose
-    height the game sets every frame is only moved sideways. Same set-position routine as before.
-- **0.11.9, linkshell requirement removed** (`src/farplaneui.cpp`, `src/farplaneui.hpp`): the UI now
-  starts once the character is logged in, whatever linkshell is equipped (or none). The linkshell
-  check (`src/lsgate.hpp`, deleted) and the `/fpui lscheck` command are gone, and `/fpui` commands
-  no longer answer "FarplaneUI is dormant: equip the Farplane linkshell" without a linkpearl. Before
-  login `/fpui <command>` only prints that the UI starts once the character is logged in. No new
-  reads, packets, hooks or memory writes; the linkshell item is no longer read.
+| Packet | What it does | When |
+|---|---|---|
+| 0x0F1 | Cancels one of your status effects | You click its icon, or confirm it with the game's own cursor |
+| 0x050 | Equips or takes off a piece of gear | You click or drag it |
+| 0x029 | Moves an item between bags | You drag it or pick it from its menu |
+| 0x03A | Sorts a bag | You press Sort |
+| 0x028 | Drops an item | You choose Drop and confirm |
+| 0x041 | Lots on a treasure pool item | You press Lot or Lot All |
+| 0x042 | Passes on a treasure pool item | You press Pass or Pass All, or auto-pass does it (below) |
 
-### What it reads
-**Incoming packets.** It only listens: packets are never changed, blocked or injected.
+Moves, drops and sorts are spaced out. Incoming packets are only read, never changed, blocked or injected.
 
-| Packet | Used for |
-|---|---|
-| 0x028 (action) | cast bar, debuffs landing on the target, DPS meter (damage messages), party members' job ability recasts, monsters acting on the party (enemy list), auto-attack round timing, the target ring's TP-move / cast pulse |
-| 0x029 (battle message) | experience / skill-up notices, defeat messages, debuffs wearing off the target |
-| 0x02D (kill message) | XP / limit / capacity points per kill |
-| 0x0D2 (treasure pool) | "item dropped" notices |
-| 0x00A (zone in) | resets per-zone state |
-| 0x056 (quest / mission log), quest ports only | which quests are current or completed (quest tracker) |
-| 0x032 / 0x034 (event start) | the zone and cutscene number, to tick off a quest step |
+**Auto-pass** is the one thing it sends to the server without a click. It passes on a Rare item you already hold (on by
+default), and on items you put on its list (empty by default). Both can be changed in its settings.
 
-**Client memory, through Ashita's API:** party / alliance members (name, job, HP / MP / TP, zone,
-status icons), your own status effects and their timers, ability and spell recast timers, your
-inventory counts and equipped items, the target and entity list (name, position, HP %, claim,
-model size, render flags) for the target bar, target ring, enemy list and minimap, and key items
-(quest steps).
+The crafting page shows recipes and doesn't craft: the code that could send a synthesis (0x096) is switched off when the
+plugin is built (`EMBER_CRAFT_ALLOW_SEND` in `src/ember_craft.h`).
 
-**Game data:** the client's map DATs (minimap), item / status / ability / spell names and icons
-from Ashita's resource manager. Monster and quest data are built in (see the README).
+### Commands it types for you
 
-### What it changes in the client
-- **Hides game UI elements by writing their visibility bytes every frame** (party / alliance list
-  and target frame via the hideparty addon's signatures; status icons, cast bar and the "Target"
-  window by their menu names). They are set back to visible on toggle-off and on unload.
-  While a fish is on the line (status 57) the party list hide is lifted, because the fishing
-  gauge is drawn through the same object.
-- **Native compass:** one byte of game code (the HUD's compass switch, sig
-  `33C0668B81????????483DE3000000` + 0x24) is set from 1 to 0, the same switch XIUI's Game HUD
-  uses. It is checked to be 0 or 1 before patching and restored to 1 on toggle-off and unload.
-- **Native chat log window:** its stay-open timer is held at 0 (FancyChat's method) so the log
-  stays collapsed; the chat input line keeps working.
-- **Command menu position:** optionally moves the game's own command menu windows, and game menus
-  that would open over the chat, by calling the game's window set-position routine; original
-  positions are restored when disabled or unloaded.
-- **Direct3D:** draws its own interface through Ashita's ImGui and D3D8 sprites; patches the
-  device's `SetRenderTarget` vtable slot to draw the target ring and the Utsusemi shadow display
-  inside the 3D scene (restored on unload); reads the camera matrices from draw calls.
+- the chat line you typed, `/item` for an item you use, `/ta` for a party member you click, `/check` on Ctrl+C
+- `/p` for a ready check you start or answer, and the channel you pick for a DPS report
+- `/clock off` and `/clock on`, by itself, to hide the game's clock and bring it back
+- `/lac` commands from the LuAshitacast page, when that addon is loaded
 
-### Input
-- **Keyboard:** Space or `/` opens FarplaneUI's own chat input line (Ctrl / Alt chords and other
-  ImGui text fields are left alone). While that line is open, keys go to it, and Enter is removed
-  from what the game reads through DirectInput, so submitting a line doesn't also target something.
-- **Ctrl+R:** opens that line prefilled with `/t <last tell sender> ` (the name is read from incoming
-  tell lines, chat mode 12). While Ctrl+R opens FarplaneUI's line, R is removed from what the game
-  reads through DirectInput so the game's own reply bar doesn't open too. Other Ctrl / Alt chords
-  (macro palettes) are untouched.
-- **Mouse:** only over FarplaneUI's own windows. Ctrl + mouse wheel over the minimap zooms it (that
-  wheel event is kept from the game).
-- **Controller:** see "Changes since 0.11.0" (0.11.3). Buttons, D-pad and left stick are held from
-  the game only while FarplaneUI's settings window is being driven by the controller.
+### Where it connects
 
-### Commands it sends (`QueueCommand`)
-Only these, and all but the clock are a direct result of the player typing or clicking:
-- the chat line the player typed and submitted in FarplaneUI's input (same as the game's chat bar);
-- `/clock off` on load and `/clock on` on unload (hides / restores the game's clock);
-- `/ta <name>` when the player clicks a party member's row (`/ta <pet>` on the pet row);
-- `/p ...` when the player starts or answers a ready check (`/readycheck`), and `/p|/l|/l2 ...`
-  when the player runs `/fpui dps report`.
+Both are plain HTTPS downloads that send nothing about you or your character:
 
-### Outgoing packets
-Exactly one, and only on a player's click / press: **0x0F1** (8 bytes, status id at +4), the game's
-own request to cancel one of the player's own status effects (see 0.11.3 above). No other
-`AddOutgoingPacket`, no packet injection, no packet modification.
+- `farplane.org/api/farplaneui/latest`: whether a newer version is out, once a day. `/fpui update off` stops it.
+- `api.phoenix-xi.com/api/v1/server/guild-patterns`: today's guild items, once a day, only while World Info is open.
 
-### What it does NOT do
-- **No automation.** No actions, abilities, spells, trades or targeting on its own; nothing runs on
-  a timer that acts in game.
-- **No network access.** No sockets, HTTP or external programs (the Settings > Performance page can
-  open the local logs folder in Explorer when you click it).
-- **Incoming text:** chat lines are kept from the game's own log window while FarplaneUI's chat is
-  showing them (they appear in FarplaneUI's log instead); NPC dialogue modes 150 / 151 always reach
-  the game. Nothing else is blocked.
+### Files
 
-### Files it writes
-`<Ashita>/config/farplaneui/farplaneui.ini` (settings), `quests_<character>.txt` (quest progress),
-and, only on request, diagnostics in `<Ashita>/logs/`: `farplaneui_perf_*.log`, `farplaneui_enter.log`,
-`farplaneui_pad.log`, `farplaneui_minimap.log`, `farplaneui_target.log`, `farplaneui_menu.log`,
-`farplaneui_cmdmenu.log`, `farplaneui_pet.log`.
+`SHA256SUMS` lists the SHA-256 of all 2961 files here except this page. Its own SHA-256 is `5de109fa8c428a1def1c7572f58b15180c52ad3c8a2c184ddf45f7b41a9063d4`.
 
-### Information shown
-Everything comes from what the client already has or from public server data: the minimap and
-enemy list show monsters loaded in the client (the game's own draw range); the mob info window
-shows drop tables, steal lists, respawn timers and NM placeholders from PhoenixXI's public server
-repository (the same data as the mobdb 2.x addon).
-
-### Files in the reviewed version
-
-`SHA256SUMS` lists the SHA-256 of every file in this version (1558 files).
-Its own SHA-256 is `2fea2197b3e847b675169db522690b15ae7626cb22047a1f55a857e8fd9b64b9`.
-
-Main files:
-
-| File | SHA-256 |
-|---|---|
-| `plugins/FarplaneUI.dll` | `4e66bbcc5369754b281f3e2fab87c2a527f7cd250f888605309cadbf0d48f590` |
-| `CMakeLists.txt` | `63ad14598cca1b4ab27cca1a9d30349b32acd7a5fab6a0cfcb7ada529ef6792b` |
-| `src/farplaneui.cpp` | `39558e9a29113616b3c5d393f771f0210ea34b058d4945dfe3b7989e08c38738` |
-| `src/modules/mod_native.cpp` | `13e66032a47fd99c9f22574d643c4cf706050ed226c83dd66aef8cf9ba90d40a` |
-| `src/modules/mod_cmdmenu.cpp` | `fc22705d1ea25f053a88a92a89f8d3454be59b32a6e9f7e4143e5c5f35f28a73` |
-| `src/modules/mod_chat.cpp` | `5c940ca1456fb7c6cfc41a9a22654619decfff83776b092d7aa9d15c519816f5` |
-| `src/modules/mod_shadows.cpp` | `96d715022a01e000ea7f9fda6092c02ce198e766fa25cc64acff44861bb4f1f8` |
-| `src/modules/mod_status.cpp` | `154ff41f16e7e1a0b3aca8e0b1c27b90717b6d3d48073de15270972717e1b883` |
-| `src/modules/mod_pad.cpp` | `284da337d28488ff731d96cdab02630a8e72a74227620ed7e33b4d96169abd76` |
-| `src/modules/mod_party.cpp` | `bdaa20e91a50e04249fa62cb997a67f9861768258747084fe41579a2da25c92a` |
-| `src/modules/mod_mobfx.cpp` | `5b40d4cf077056cf5ebcdb1baa7f1997d7aca4bea68774c2cd6400d9b67f3c5c` |
-| `src/worldring.cpp` | `98849cf5e2dcae37436fb119a081ddebf0ffb4be1a1a8788058048fe6db41ed8` |
-| `src/mask.cpp` | `701736185c23e8678e2a8cc1211ad92f2c905d5efd7d2adeab30a2a7e20293c1` |
-| `src/data/quest_db.hpp` | `52a76bb70ef80a9365f43fc24523e06cb465b6fd39090ce11650077120ee3c7b` |
-| `tools/gen_mobdb.cpp` | `c4044f0591cf9756ac48c22a5ceec509d599d6af3a3d18de757b239bb7932eab` |
-| `tools/gen_quest_db.cpp` | `1471f2642a37fcfa5226cbc7dbfaa9098aef0a1689cd3512310534fd622687eb` |
+`FarplaneUI.dll` 3.39, as the installer puts it in `plugins\`, is `539879140dcafcc4b917a84092cd89534df83da8a01067cbaddd214ae194d878`.

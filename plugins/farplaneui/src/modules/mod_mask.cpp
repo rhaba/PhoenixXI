@@ -16,12 +16,6 @@ namespace farplaneui
         ctx.white = mask.TexHandle(Tex::White);
     }
 
-    void MaskModule::SetTheme(int index)
-    {
-        theme          = std::clamp(index, 0, kThemeCount - 1);
-        settings.theme = kThemes[theme].name;
-    }
-
     void MaskModule::Band(float& top, float& bottom) const
     {
         mask.ComputeBand(settings, top, bottom);
@@ -29,7 +23,7 @@ namespace farplaneui
 
     void MaskModule::Report(Context& ctx) const
     {
-        ctx.Print(std::string("theme: ") + kThemes[theme].name + " (ini '" + settings.theme + "'), mask: " +
+        ctx.Print(std::string("mask: ") +
                   (settings.enabled ? "ENABLED" : "DISABLED (/fpui on)") + ", layer: " + settings.maskLayer);
         ctx.Print(std::string("sprite: ") + (mask.Ready() ? "OK" : "FAILED (D3DXCreateSprite) - mask cannot draw") + ", screen " +
                   std::to_string(mask.ScreenW()) + "x" + std::to_string(mask.ScreenH()));
@@ -107,19 +101,10 @@ namespace farplaneui
             ctx.Print(mask.setup_ ? "Setup outline on." : "Setup outline off.");
             return true;
         }
-        else if (sub == "theme")
+        else if (sub == "theme") // a dock theme's name never gets here (farplaneui.cpp); the colour themes are gone
         {
-            const int t = FindTheme(arg.c_str());
-            if (t < 0)
-            {
-                std::string names;
-                for (const auto& th : kThemes)
-                    names += (names.empty() ? "" : ", ") + std::string(th.name);
-                ctx.Print("Themes: " + names + ". Use /fpui theme <name>.");
-                return true;
-            }
-            SetTheme(t);
-            ctx.Print(std::string("Theme: ") + kThemes[t].name);
+            ctx.Print("Themes: brass, crystal, metalworks, whitegate, winter. Use /fpui theme <name>.");
+            return true;
         }
         else
         {
@@ -130,7 +115,7 @@ namespace farplaneui
         return true;
     }
 
-    void MaskModule::Render(Context& ctx, IGuiManager* gui)
+    void MaskModule::Render(Context& ctx, host::Gui* gui)
     {
         if (!mask.setup_ || mask.top_ < 0.0f)
             return;
@@ -149,7 +134,25 @@ namespace farplaneui
         gui->End();
     }
 
-    void MaskModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void MaskModule::ResetLayoutSetting(cfg::Grid& g, Context& ctx)
+    {
+        // Two clicks: the first arms it for a few seconds (the button reads Confirm), the second resets.
+        const double now   = static_cast<double>(::GetTickCount64()) / 1000.0;
+        const bool armed   = now < resetArmedUntil_;
+        if (g.Button("Reset layout", "Every panel shown, docked as it ships and back in its place, and the layout editor's moves undone. "
+                                     "Theme, colours and other settings stay. Also /fpui reset layout.", armed ? "Confirm" : "Reset"))
+        {
+            if (armed)
+            {
+                ctx.resetLayout  = true;
+                resetArmedUntil_ = 0.0;
+            }
+            else
+                resetArmedUntil_ = now + kResetConfirmSeconds;
+        }
+    }
+
+    void MaskModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         auto& s      = settings;
         bool changed = false;
@@ -160,15 +163,6 @@ namespace farplaneui
         {
             changed |= g.Toggle("Enabled", "Show the UI mask band across the bottom of the screen.", s.enabled);
             g.Toggle("Setup outline", "Outline the band edges while adjusting the layout.", mask.setup_);
-            const char* names[kThemeCount]{};
-            for (int i = 0; i < kThemeCount; ++i)
-                names[i] = kThemes[i].name;
-            int t = theme;
-            if (g.Choice("Theme", "Colour theme used by every FarplaneUI window.", t, names, kThemeCount))
-            {
-                SetTheme(t);
-                changed = true;
-            }
             bool under = s.UnderUi();
             if (g.Toggle("Under the game UI", "Draw the band beneath the game's own interface instead of over it.", under))
             {
@@ -176,6 +170,7 @@ namespace farplaneui
                 changed     = true;
             }
             changed |= g.Toggle("Hide in cutscenes", "Hide the band and panels during cutscenes (while the game hides its own interface). Talking to NPCs keeps the UI up.", s.hideInCutscenes);
+            changed |= g.Toggle("Hide on the map", "Hide FarplaneUI while the zone map (/map) or a full region map is open, so the dock does not cover it.", s.hideOnMap);
             break;
         }
         case 2: // Size
@@ -214,7 +209,7 @@ namespace farplaneui
                 changed     = true;
             }
             changed |= g.Slider("Image opacity", "Opacity of the background image.", s.maskImageOpacity, 0.1f, 1.0f, "%.2f");
-            changed |= g.Toggle("Accent line", "Ember accent line along the band's top edge.", s.accentLine);
+            changed |= g.Toggle("Accent line", "Ember accent line along the band's top edge, with the dock and panels off. They have their own frames.", s.accentLine);
             changed |= g.Toggle("Pyreflies", "Drifting pyreflies inside the band.", s.pyreflies);
             changed |= g.Slider("Pyrefly count", "How many pyreflies drift at once.", s.pyreflyCount, 0, 60);
             bool sending = s.Sending();

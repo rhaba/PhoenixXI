@@ -4,7 +4,7 @@
  * Sources:
  *   XP / LP / CP     packet 0x02D, our own messages (8, 105, 253 XP; 371, 372 LP; 718, 735 CP)
  *   skill ups        packet 0x029, message 38 (+tenths) and 53 (new level); param1 = skill id
- *   treasure pool    packet 0x0D2 (item 0x10); quiet after zoning, when the pool is resent
+ *   treasure pool    packet 0x0D2 (item 0x10); quiet during bag resync, when the pool is resent
  *   items / gil      count diff summed over every bag, so moving items between bags is silent
  *   key items, party invitations, trade requests    the game's system messages
  * Invitations and trade requests show the time they arrived (HH:MM) and close when answered: an
@@ -15,6 +15,7 @@
 #include "common.hpp"
 
 #include <chrono>
+#include <cstdarg>
 #include <ctime>
 
 namespace farplaneui
@@ -25,11 +26,6 @@ namespace farplaneui
         {
             using namespace std::chrono;
             return duration<double>(steady_clock::now().time_since_epoch()).count();
-        }
-        auto U16(const uint8_t* d, uint32_t size, uint32_t o) -> uint32_t { return o + 2 <= size ? static_cast<uint32_t>(d[o] | (d[o + 1] << 8)) : 0; }
-        auto U32(const uint8_t* d, uint32_t size, uint32_t o) -> uint32_t
-        {
-            return o + 4 <= size ? static_cast<uint32_t>(d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | (static_cast<uint32_t>(d[o + 3]) << 24)) : 0;
         }
         auto Sep(uint64_t v) -> std::string
         {
@@ -95,7 +91,7 @@ namespace farplaneui
             notes_.pop_front();
     }
 
-    void NotifyModule::Load(IConfigurationManager* cfg, const char* alias)
+    void NotifyModule::Load(host::Config* cfg, const char* alias)
     {
         constexpr const char* S = "notify";
         show_     = cfg->GetBool(alias, S, "show", show_);
@@ -106,7 +102,7 @@ namespace farplaneui
         for (int i = 0; i < kTypes; ++i)
             on_[i] = cfg->GetBool(alias, S, kTypeKeys[i], on_[i]);
     }
-    void NotifyModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void NotifyModule::Save(host::Config* cfg, const char* alias) const
     {
         constexpr const char* S = "notify";
         ui::SetB(cfg, alias, S, "show", show_);
@@ -150,7 +146,7 @@ namespace farplaneui
         ctx.Print("/fpui notify [show|hide] | test | clear");
         return true;
     }
-    void NotifyModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void NotifyModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         bool ch = g.Toggle("Enabled", "Event notifications to the left of the character.", show_);
@@ -170,26 +166,66 @@ namespace farplaneui
             ctx.MarkDirty();
     }
 
-    void NotifyModule::IncomingPacket(Context& ctx, uint16_t id, uint32_t size, const uint8_t* data)
+    void NotifyModule::ZoneLog(Context& ctx, const char* format, ...)
+    {
+        // The 120 s cap line is written just after the limit, so the log stays open a moment longer.
+        if (resync_.started == 0 || Now() - resync_.started > 121.0 || zoneLogLines_ >= 300)
+            return;
+        // Each zone's resync starts the file over.
+        if (zoneLogLines_ == 0 && !zoneLog_.StartAt(tracelog::LogPath(ctx.core->GetInstallPath(), "farplaneui_notify.log")))
+            return;
+        ++zoneLogLines_;
+        char text[256]{};
+        va_list args;
+        va_start(args, format);
+        ::vsnprintf(text, sizeof(text), format, args);
+        va_end(args);
+        zoneLog_.Line(::GetTickCount64(), "+%6.1fs  %s", Now() - resync_.started, text);
+    }
+
+    void NotifyModule::BeginBagLoad(Context& ctx, const char* why)
+    {
+        notify::Begin(resync_, Now());
+        zoneLogLines_       = 0;
+        ZoneLog(ctx, "%s: staying quiet until the bags stop changing", why);
+    }
+
+    void NotifyModule::IncomingPacket(Context& ctx, const packets::Packet& in)
     {
         auto* mm    = ctx.core->GetMemoryManager();
         auto* party = mm != nullptr ? mm->GetParty() : nullptr;
-        if (data == nullptr || party == nullptr)
+        if (party == nullptr)
             return;
         const uint32_t me = party->GetMemberServerId(0);
-        if (id == 0x022) // trade action: the request was answered (window opened, or cancelled)
+        if (in.As<packets::TradeAnswer>() != nullptr) // trade action: the request was answered (window opened, or cancelled)
         {
             notes_.erase(std::remove_if(notes_.begin(), notes_.end(), [](const Note& n) { return n.kind == 2; }), notes_.end());
             return;
         }
-        if (id == 0x00A) // zone in: bags and the treasure pool are resent
+        if (in.As<packets::ZoneIn>() != nullptr) // zone in: bags and the treasure pool are resent
         {
-            quietUntil_ = Now() + 10.0;
+            started_ = true;
+            BeginBagLoad(ctx, "zone-in packet (0x00A)");
             return;
         }
-        if (id == 0x02D && U32(data, size, 0x04) == me)
+        if (const auto* sent = in.As<packets::BagsSent>(); sent != nullptr && resync_.loading)
         {
-            const uint32_t value = U32(data, size, 0x10), msg = U16(data, size, 0x18) % 1024;
+            // Sent as each bag's items end (flag 0, with the bag's number) and once more with flag 1
+            // when every bag has been sent. Flag 1 arrives before the last items are in memory
+            // (seen 2026-11-24), so it does not end the quiet period. The scan does, once the
+            // counts stop changing.
+            const uint32_t flag = sent->flag, bag = sent->bag;
+            ZoneLog(ctx, "inventory-finished packet (0x01D): flag %u, bag %u", flag, bag);
+            if (flag == 1)
+            {
+                notify::NoteFinish(resync_, flag);
+                ZoneLog(ctx, "server finished sending the bags; waiting until they stop changing");
+            }
+            return;
+        }
+        if (const auto* p = in.As<packets::PointsMessage>(); p != nullptr && p->who == me)
+        {
+            const uint32_t value = p->value, msg = p->message;
             const char* unit = nullptr;
             if (msg == 8 || msg == 105 || msg == 253)
                 unit = "XP";
@@ -200,9 +236,9 @@ namespace farplaneui
             if (unit != nullptr && on_[kXpType] && value > 0)
                 Push({"+" + Sep(value) + " " + unit, kXp, 0});
         }
-        else if (id == 0x029 && on_[kSkillType] && U32(data, size, 0x04) == me)
+        else if (const auto* m = in.As<packets::BattleMessage>(); m != nullptr && on_[kSkillType] && m->actor == me)
         {
-            const uint32_t msg = U16(data, size, 0x18) & 0x7FFF, skill = U32(data, size, 0x0C), value = U32(data, size, 0x10);
+            const uint32_t msg = m->message, skill = m->param, value = m->value;
             char b[64]{};
             if (msg == 38)
                 ::sprintf_s(b, "%s +%u.%u", SkillName(skill), value / 10, value % 10);
@@ -211,21 +247,30 @@ namespace farplaneui
             if (b[0] != '\0')
                 Push({b, kSkill, 0});
         }
-        else if (id == 0x0D2 && on_[kTreasureType] && Now() > quietUntil_)
+        else if (const auto* got = in.As<packets::PoolItem>(); got != nullptr && on_[kTreasureType] && notify::AcceptTreasure(resync_))
         {
-            const uint32_t item = U16(data, size, 0x10);
-            if (item != 0 && item != 0xFFFF)
+            const uint32_t item = got->item;
+            if (got->Any())
             {
-                IItem* it = ctx.core->GetResourceManager()->GetItemById(item);
+                host::Item* it = ctx.core->GetResourceManager()->GetItemById(item);
                 Push({std::string("Treasure: ") + (it != nullptr ? it->Name[0] : "?"), kItem, static_cast<uint16_t>(item)});
             }
         }
     }
 
-    auto NotifyModule::IncomingText(Context& ctx, int32_t, const char* message, bool) -> bool
+    auto NotifyModule::IncomingText(Context& ctx, int32_t mode, const char* message, bool) -> bool
     {
         if (message == nullptr || message[0] == '\0')
             return false;
+        // These come from the game, never from a player: anything typed in a chat channel could fake them.
+        switch (chat::Categorize(mode))
+        {
+            case chat::Cat::Say: case chat::Cat::Shout: case chat::Cat::Yell: case chat::Cat::Tell: case chat::Cat::Party:
+            case chat::Cat::Linkshell1: case chat::Cat::Linkshell2: case chat::Cat::Emote: case chat::Cat::Unity: case chat::Cat::Assist:
+                return false;
+            default:
+                break;
+        }
         for (const auto& line : chat::Decode(ctx.core->GetChatManager(), message))
         {
             const std::string t = chat::PlainText(line);
@@ -252,6 +297,11 @@ namespace farplaneui
     // Item / gil changes: counts summed over every bag, checked twice a second.
     void NotifyModule::Frame(Context& ctx)
     {
+        if (!started_)
+        {
+            started_ = true;
+            BeginBagLoad(ctx, "first frame after login (or after the plugin was loaded)");
+        }
         const double now = Now();
         // Expired ones go, wherever they are (invitations outlive the notes around them).
         notes_.erase(std::remove_if(notes_.begin(), notes_.end(), [&](const Note& n) { return now > n.expires; }), notes_.end());
@@ -287,8 +337,11 @@ namespace farplaneui
         }
         const auto* gilItem = inv->GetContainerItem(0, 0);
         const uint32_t gil  = gilItem != nullptr ? gilItem->Count : 0;
-        // Bags not loaded yet (login / zoning) or still settling: just take a new baseline.
-        const bool quiet = now < quietUntil_ || total == 0 || !haveSnapshot_;
+        // The resync owns the quiet decision, including an empty scan and the first snapshot.
+        const notify::ResyncDecision step = notify::Observe(resync_, now, total, counts != counts_);
+        if (step.done != nullptr)
+            ZoneLog(ctx, "%s (%u items)", step.done, total);
+        const bool quiet = step.quiet;
         if (!quiet)
         {
             if (on_[kGilType] && gil != lastGil_)
@@ -303,18 +356,18 @@ namespace farplaneui
                     const uint32_t before = old != counts_.end() ? old->second : 0;
                     if (n > before)
                     {
-                        IItem* it = ctx.core->GetResourceManager()->GetItemById(itemId);
+                        host::Item* it = ctx.core->GetResourceManager()->GetItemById(itemId);
                         Push({"+" + std::to_string(n - before) + " " + (it != nullptr ? it->Name[0] : "?"), kItem, itemId});
+                        ZoneLog(ctx, "announced item %u: %u -> %u (bags held %u items)", itemId, before, n, total);
                     }
                 }
         }
-        counts_       = std::move(counts);
-        lastGil_      = gil;
-        haveSnapshot_ = total > 0;
+        counts_  = std::move(counts);
+        lastGil_ = gil;
     }
 
     // Right-aligned rows (text, then icon) ending just left of the character, newest at the bottom.
-    void NotifyModule::Render(Context& ctx, IGuiManager* gui)
+    void NotifyModule::Render(Context& ctx, host::Gui* gui)
     {
         if (!show_ || notes_.empty())
             return;
@@ -349,7 +402,7 @@ namespace farplaneui
                 gui->TextColored(ImVec4(n.color.r, n.color.g, n.color.b, alpha), "%s", text.c_str());
                 if (n.itemId != 0)
                 {
-                    IItem* it = ctx.core->GetResourceManager()->GetItemById(n.itemId);
+                    host::Item* it = ctx.core->GetResourceManager()->GetItemById(n.itemId);
                     IDirect3DTexture8* t = (it != nullptr && it->ImageSize > 0 && it->ImageSize <= sizeof(it->Bitmap))
                                                ? ctx.textures->Memory(n.itemId, it->Bitmap, it->ImageSize)
                                                : nullptr;

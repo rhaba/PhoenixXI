@@ -1,16 +1,18 @@
 /**
  * Farplane UI - target module: ground ring + facing arrow under the target, HP bar near it.
  *
- * Position/heading/HP%/model size: IEntity (index from ITarget::GetTargetIndex(0), or the
+ * Position/heading/HP%/model size: host::Entity (index from host::Target::GetTargetIndex(0), or the
  * sub-target when it is active). World -> screen: the last perspective VIEW/PROJECTION pair the
  * game set during its 3D draw calls (captured by the host in the draw hooks) and the viewport.
  * FFXI world axes in D3D space are assumed to be (X, height, Y) with height = Ashita's Z
  * times [target] heightSign (default 1); flip with /fpui target flip if the ring floats.
- * ImDrawList is not exposed by IGuiManager, so the ring is drawn as small ImGui image dots.
+ * ImDrawList is not exposed by host::Gui, so the ring is drawn as small ImGui image dots.
  */
 #include "common.hpp"
+#include "../actorcast.hpp"
 #include "../ember.hpp"
 #include "../mobdb.hpp"
+#include "../rendered.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -76,9 +78,9 @@ namespace farplaneui
             return Project(cam, wx, wy, wz, out);
         }
         auto OnScreen(const ImVec2& s) -> bool { return s.x >= 0 && s.y >= 0 && s.x <= g_sw && s.y <= g_sh; }
-        // ITarget slot 0 is the main target; while a sub-target cursor (<st>) is active the
+        // host::Target slot 0 is the main target; while a sub-target cursor (<st>) is active the
         // selection lives in slot 1 (the common addon pattern GetTargetIndex(GetIsSubTargetActive())).
-        auto CurrentTargetIndex(IAshitaCore* core) -> uint32_t
+        auto CurrentTargetIndex(host::Core* core) -> uint32_t
         {
             auto* mm  = core != nullptr ? core->GetMemoryManager() : nullptr;
             auto* tgt = mm != nullptr ? mm->GetTarget() : nullptr;
@@ -97,18 +99,6 @@ namespace farplaneui
             using namespace std::chrono;
             return duration<double>(steady_clock::now().time_since_epoch()).count();
         }
-        auto Bits(const uint8_t* d, uint32_t size, uint32_t pos, uint32_t count) -> uint32_t
-        {
-            uint32_t v = 0;
-            for (uint32_t i = 0; i < count; ++i)
-            {
-                const uint32_t b = pos + i;
-                if (b / 8 >= size)
-                    break;
-                v |= static_cast<uint32_t>((d[b / 8] >> (b % 8)) & 1u) << i;
-            }
-            return v;
-        }
         // Claim colours (WIRING.md T4).
         constexpr Rgba kUnclaimed{0xe6 / 255.0f, 0xb4 / 255.0f, 0x79 / 255.0f, 1}, kYours{0xe8 / 255.0f, 0x60 / 255.0f, 0x3a / 255.0f, 1};
         constexpr Rgba kParty{0xb4 / 255.0f, 0x8c / 255.0f, 1.0f, 1}, kOther{0x8a / 255.0f, 0x80 / 255.0f, 0x70 / 255.0f, 1};
@@ -116,7 +106,7 @@ namespace farplaneui
         constexpr float kRangeMelee = 3.0f, kRangeSpell = 20.4f, kPulseDur = 3.0f;
         // Claim state: yours / party or alliance / another group; unclaimed mobs are "passive" until
         // they engage or take damage (the client doesn't say whether a mob aggros).
-        auto ClaimColor(IAshitaCore* core, uint32_t idx, float& alphaMul) -> Rgba
+        auto ClaimColor(host::Core* core, uint32_t idx, float& alphaMul) -> Rgba
         {
             alphaMul    = 1.0f;
             auto* ent   = core->GetMemoryManager()->GetEntity();
@@ -137,26 +127,70 @@ namespace farplaneui
         }
     } // namespace
 
-    // TP move (category 7) / cast start (8) by the target: pulse; the action finishing (11 / 4) ends it.
-    void TargetModule::IncomingPacket(Context& ctx, uint16_t id, uint32_t size, const uint8_t* data)
+    // The current target's spell or TP move pulses the ring. The host already wrote that cast into
+    // Context::actorCasts. Your own cast is not stored (the cast bar owns it); a chat line can also
+    // start the pulse, and a finish with nothing tracked still ends that pulse.
+    void TargetModule::IncomingPacket(Context& ctx, const packets::Packet& in)
     {
-        if (id != 0x028 || data == nullptr)
+        // Zone-out (0x0B) and zone-in (0x0A). Drop the previous zone's readied move and HP ease.
+        // The game's own target index is left alone.
+        if (in.Zoning())
+        {
+            pulseStart_ = -100;
+            pulseActor_ = 0;
+            pulseKind_  = 0;
+            pulseLabel_.clear();
+            prevIdx_ = 0;
+            prevPos_ = ImVec2(-1, -1);
+            hpIdx_   = 0;
+            return;
+        }
+        if (ctx.action == nullptr)
             return;
         const uint32_t idx = CurrentTargetIndex(ctx.core);
         auto* ent = ctx.core->GetMemoryManager()->GetEntity();
         if (idx == 0 || ent == nullptr)
             return;
-        const uint32_t actor = Bits(data, size, 40, 32), cat = Bits(data, size, 82, 4);
+        const uint32_t actor = ctx.action->actor;
         if (actor != ent->GetServerId(idx))
             return;
-        if (cat == 7 || cat == 8)
+        // A later action from the same actor leaves the cast's serial in place. An empty note means
+        // this packet did not change a cast, so the ring must not treat that serial as new.
+        if (ctx.castNote.empty())
+            return;
+        const auto logged = ctx.actorCasts.find(actor);
+        if (logged != ctx.actorCasts.end() && logged->second.serial == ctx.castSerial)
+        {
+            const ActorCast& c = logged->second;
+            if (c.state == ActorCast::State::Interrupted || c.state == ActorCast::State::Done)
+            {
+                if (pulseActor_ == actor)
+                    pulseStart_ = -100;
+            }
+            else if (c.state == ActorCast::State::Casting)
+            {
+                if (pulseActor_ != actor || NowS() - pulseStart_ > kPulseDur)
+                    pulseLabel_.clear();
+                pulseStart_ = NowS();
+                pulseActor_ = actor;
+                pulseKind_  = c.kind == ActorCast::Kind::TpMove ? 1 : 2;
+            }
+            return;
+        }
+        const actorcast::Event ev = actorcast::Classify(*ctx.action);
+        if (ev == actorcast::Event::Interrupted || ev == actorcast::Event::Finished)
+        {
+            if (pulseActor_ == actor)
+                pulseStart_ = -100;
+        }
+        else if (ev == actorcast::Event::SpellStart || ev == actorcast::Event::TpStart)
         {
             if (pulseActor_ != actor || NowS() - pulseStart_ > kPulseDur)
                 pulseLabel_.clear();
-            pulseStart_ = NowS(), pulseActor_ = actor, pulseKind_ = cat == 7 ? 1 : 2;
+            pulseStart_ = NowS();
+            pulseActor_ = actor;
+            pulseKind_  = ev == actorcast::Event::TpStart ? 1 : 2;
         }
-        else if ((cat == 11 || cat == 4) && pulseActor_ == actor)
-            pulseStart_ = -100;
     }
     // "<mob> readies <move>." / "<mob> starts casting <spell>." -> the label under the pulsing ring.
     auto TargetModule::IncomingText(Context& ctx, int32_t mode, const char* message, bool injected) -> bool
@@ -193,7 +227,7 @@ namespace farplaneui
         return false;
     }
 
-    void TargetModule::Load(IConfigurationManager* cfg, const char* alias)
+    void TargetModule::Load(host::Config* cfg, const char* alias)
     {
         constexpr const char* S = "target";
         show_         = cfg->GetBool(alias, S, "show", show_);
@@ -206,8 +240,9 @@ namespace farplaneui
         style_        = std::clamp(cfg->GetInt32(alias, S, "style", style_), 0, 2);
         info_         = cfg->GetBool(alias, S, "info", info_);
         warnColors_   = cfg->GetBool(alias, S, "warnColors", warnColors_);
+        aggroRing_    = cfg->GetBool(alias, S, "aggroRing", aggroRing_);
     }
-    void TargetModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void TargetModule::Save(host::Config* cfg, const char* alias) const
     {
         constexpr const char* S = "target";
         ui::SetB(cfg, alias, S, "show", show_);
@@ -220,6 +255,7 @@ namespace farplaneui
         ui::SetI(cfg, alias, S, "style", style_);
         ui::SetB(cfg, alias, S, "info", info_);
         ui::SetB(cfg, alias, S, "warnColors", warnColors_);
+        ui::SetB(cfg, alias, S, "aggroRing", aggroRing_);
     }
     auto TargetModule::Command(Context& ctx, const std::vector<std::string>& args) -> bool
     {
@@ -249,7 +285,7 @@ namespace farplaneui
         else if (sub == "info")
         {
             const std::string v = args.size() > 1 ? ui::Lower(args[1]) : std::string();
-            info_ = v == "on" ? true : v == "off" ? false : !info_;
+            info_ = ui::OnOff(v, info_);
         }
         else if (sub == "pulse")
         {
@@ -292,10 +328,10 @@ namespace farplaneui
         auto* ent = mm != nullptr ? mm->GetEntity() : nullptr;
         if (tgt == nullptr || ent == nullptr)
         {
-            ctx.Print("  ITarget/IEntity unavailable.");
+            ctx.Print("  host::Target/host::Entity unavailable.");
             return;
         }
-        ::sprintf_s(buf, "  ITarget slot0=%u slot1=%u subActive=%u -> index=%u", tgt->GetTargetIndex(0), tgt->GetTargetIndex(1),
+        ::sprintf_s(buf, "  host::Target slot0=%u slot1=%u subActive=%u -> index=%u", tgt->GetTargetIndex(0), tgt->GetTargetIndex(1),
             static_cast<unsigned>(tgt->GetIsSubTargetActive()), CurrentTargetIndex(ctx.core));
         ctx.Print(buf);
         const uint32_t idx = CurrentTargetIndex(ctx.core);
@@ -325,14 +361,16 @@ namespace farplaneui
             static_cast<unsigned>(ent->GetHPPercent(idx)), static_cast<double>(ent->GetModelSize(idx)), axisMode_);
         ctx.Print(buf);
     }
-    void TargetModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void TargetModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         bool ch = g.Toggle("Enabled", "Ground ring and HP bar on your target.", show_);
-        ch |= g.Toggle("Ground ring", "Ring with a facing arrow under the target, drawn in the 3D scene.", ring_);
+        ch |= g.Toggle("Ground ring", "Ring with a facing arrow under the target, drawn in the 3D scene. Not shown under a monster that Ember Glow is outlining (/fpui np glow).", ring_);
         static const char* const kStyles[] = {"Hairline", "HP arc", "Classic band"};
-        ch |= g.Toggle("Ring info", "Name, level and detection above the ring; HP, resists / weaknesses and distance below it (mobdb data).", info_);
+        ch |= g.Toggle("Ring info", "Name and level just above the resists, under the ring. Distance sits in the name pill, left of the dot. Detection sits beside the name (mobdb data). Not shown when the target has a nameplate, which shows the same.", info_);
         ch |= g.Choice("Ring style", "Hairline: thin glowing ring with an HP pill under it. HP arc: the ring itself shows HP. Classic: the original wide band.", style_, kStyles, 3);
+        ch |= g.Toggle("Colour ring by aggro", "Before anyone claims it, a monster's ring takes its nameplate colour: red will attack you, green won't, "
+                                                    "orange / gold an NM that will / won't, purple a placeholder, grey not in the monster data. Once claimed, the claim colour.", aggroRing_);
         ch |= g.Toggle("Warning colours", "The ring turns red-orange while the target readies a TP move and violet while it casts a spell.", warnColors_);
         ch |= g.Toggle("HP bar", "Slim HP bar with the percentage under the target.", bar_);
         ch |= g.Toggle("Show on objects", "Also put the ring and the full target bar on doors, counters, home points, guide stones and other objects. Off: the game's own target cursor marks them and the target bar shows just the name.", mod::ShowObjects());
@@ -344,11 +382,11 @@ namespace farplaneui
         g.Info("Camera", ctx.camera.valid ? "Captured." : "Not captured yet (needs a 3D frame).");
     }
 
-    // Ring info overlay (incoming/ember_dock4 WIRING.md R1-R6): name pill with aggro dot + level above
-    // the ring's far side, detection chips beside it, HP pill under the near side with the notable
-    // damage modifiers under it, distance at the ring's right edge. Data: mobdb (shared with the
-    // target bar). Anchors are the ring's screen extremes, smoothed so the chips don't jitter.
-    void TargetModule::RenderRingInfo(Context& ctx, IGuiManager* gui, uint32_t idx, bool projected, const ImVec2& top, const ImVec2& bot,
+    // Ring info overlay: name pill with aggro dot + level just above the resist chips, under the
+    // ring. Detection chips sit beside the name. Distance sits in the name pill, left of the dot. Data:
+    // mobdb (shared with the target bar). Anchors are the ring's screen extremes, smoothed so the
+    // chips don't jitter.
+    void TargetModule::RenderRingInfo(Context& ctx, host::Gui* gui, uint32_t idx, bool projected, const ImVec2& top, const ImVec2& bot,
         const ImVec2& right, const ImVec2& centre, float dist, float hp, const Rgba& claim, const Rgba& distCol)
     {
         const auto& t   = ember::T();
@@ -357,10 +395,6 @@ namespace farplaneui
         auto* ent       = mm->GetEntity();
         const char* nm  = ent->GetName(idx);
         const bool mob  = (ent->GetSpawnFlags(idx) & 0x10u) != 0;
-        std::string install = ctx.core->GetInstallPath();
-        while (!install.empty() && (install.back() == '\\' || install.back() == '/'))
-            install.pop_back();
-        install += "\\";
         MobDb::Shared().Load(ctx.resourceDir + "mobdb\\", mm->GetParty()->GetMemberZone(0));
         const MobInfo* info = mob ? MobDb::Shared().Find(idx, nm) : nullptr;
         const std::string icons = ctx.resourceDir + "mobdb\\icons\\";
@@ -401,19 +435,21 @@ namespace farplaneui
         const std::string name = nm != nullptr ? nm : "";
         const float nameW = gui->CalcTextSize(name.c_str()).x;
         gui->PopFont();
-        char lv[24]{};
-        if (info != nullptr && info->maxLevel > 0)
-        {
-            if (info->minLevel == info->maxLevel)
-                ::sprintf_s(lv, "Lv.%d", info->maxLevel);
-            else
-                ::sprintf_s(lv, "Lv.%d-%d", info->minLevel, info->maxLevel);
-        }
+        const std::string levelText = mod::MobLevelText(idx, info);
+        const char* lv              = levelText.c_str();
+        // Distance goes inside the pill, left of the status dot ("12.7y  • Ding Bats  Lv.1-4"), in every
+        // style (the ring style's pill by the tick is only drawn when this name pill isn't).
+        char distText[16]{};
+        const bool showDist = projected;
+        if (showDist)
+            ::sprintf_s(distText, "%.1fy", static_cast<double>(dist));
         gui->PushFont(nullptr, std::max(9.0f, 10.0f * s));
-        const float lvW = lv[0] != '\0' ? gui->CalcTextSize(lv).x : 0.0f;
+        const float lvW   = lv[0] != '\0' ? gui->CalcTextSize(lv).x : 0.0f;
+        const float distW = showDist ? gui->CalcTextSize(distText).x : 0.0f;
         gui->PopFont();
         const float dot = t.S(6), padL = t.S(10), padR = t.S(11);
-        const float pillH = t.S(22), pillW = padL + dot + t.S(6) + nameW + (lvW > 0 ? t.S(10) + lvW : 0.0f) + padR;
+        const float distLead = showDist ? distW + t.S(8) : 0.0f; // distance text and its gap before the dot
+        const float pillH = t.S(22), pillW = padL + distLead + dot + t.S(6) + nameW + (lvW > 0 ? t.S(10) + lvW : 0.0f) + padR;
 
         // --- resist / weak chips (notable only, max 4): weak = takes more damage (+N%, green), resist = less (-N%, red)
         struct Res
@@ -436,27 +472,32 @@ namespace farplaneui
         if (res.size() > 4)
             res.resize(4);
 
-        // --- vertical layout: name above the ring, resists just under it (no HP here: the target bar has it);
-        // the name flips under the resists if it would leave the top of the screen.
+        // Name sits just above the resist chips, under the near side of the ring. With no resists
+        // it takes that same spot. If that would leave the top of the screen, the name drops
+        // under the chips.
         (void)hp;
-        float nameY      = aTop_.y - t.S(18) - pillH;
         const float resY = aBot_.y + t.S(10);
+        const float gap  = t.S(4);
+        float nameY      = res.empty() ? resY : resY - gap - pillH;
         if (projected && nameY < 4.0f)
-            nameY = resY + (res.empty() ? 0.0f : chipH + t.S(6));
+            nameY = resY + (res.empty() ? 0.0f : chipH + gap);
         if (!projected)
             nameY = aCen_.y;
-        const float cx = std::clamp(aCen_.x, pillW * 0.5f + 4.0f, ctx.layout.screenW - pillW * 0.5f - 4.0f);
+        const float nameX = std::clamp(aCen_.x - pillW * 0.5f, 4.0f, std::max(4.0f, ctx.layout.screenW - pillW - 4.0f));
 
-        // Name pill: status dot (red = aggressive, pale = passive), name, level right-aligned.
-        const ImVec2 np(cx - pillW * 0.5f, nameY);
+        // Name pill: distance, status dot (red = aggressive, pale = passive), name, level right-aligned.
+        const ImVec2 np(nameX, nameY);
         ember::RoundRect(gui, np, ImVec2(pillW, pillH), t.glass, t.edge, pillH * 0.5f, 1.0f);
         const bool aggro = info != nullptr && info->aggro;
-        ember::RoundRect(gui, ImVec2(np.x + padL, np.y + (pillH - dot) * 0.5f), ImVec2(dot, dot), mob ? (aggro ? aggroCol : passiveCol) : claim,
+        const float dotX = np.x + padL + distLead;
+        ember::RoundRect(gui, ImVec2(dotX, np.y + (pillH - dot) * 0.5f), ImVec2(dot, dot), mob ? (aggro ? aggroCol : passiveCol) : claim,
             Rgba{0, 0, 0, 0}, dot * 0.5f, 0.0f);
         gui->PushFont(nullptr, std::max(10.0f, 12.0f * s));
-        ember::Text(gui, ImVec2(np.x + padL + dot + t.S(6), np.y + (pillH - gui->GetTextLineHeight()) * 0.5f), t.ivory, name.c_str());
+        ember::Text(gui, ImVec2(dotX + dot + t.S(6), np.y + (pillH - gui->GetTextLineHeight()) * 0.5f), t.ivory, name.c_str());
         gui->PopFont();
         gui->PushFont(nullptr, std::max(9.0f, 10.0f * s));
+        if (showDist)
+            ember::Text(gui, ImVec2(np.x + padL, np.y + (pillH - gui->GetTextLineHeight()) * 0.5f), distCol, distText);
         if (lv[0] != '\0')
             ember::TextRight(gui, np.x + pillW - padR, np.y + (pillH - gui->GetTextLineHeight()) * 0.5f, t.amber, lv);
         // Detection chips to the right of the name pill.
@@ -492,7 +533,8 @@ namespace farplaneui
                 total += chipW(b) + chipGap;
             }
             total -= chipGap;
-            float x = cx - total * 0.5f;
+            const float resCx = std::clamp(aCen_.x, total * 0.5f + 4.0f, std::max(total * 0.5f + 4.0f, ctx.layout.screenW - total * 0.5f - 4.0f));
+            float x           = resCx - total * 0.5f;
             for (size_t i = 0; i < res.size(); ++i)
             {
                 const bool weak = res[i].pct > 0;
@@ -503,25 +545,27 @@ namespace farplaneui
             }
         }
 
-        // Distance at the ring's right edge (the HP-arc style keeps its own tick + pill on the left).
-        if (projected && style_ != 1)
-        {
-            char d[16]{};
-            ::sprintf_s(d, "%.1fy", static_cast<double>(dist));
-            const ImVec2 ts = gui->CalcTextSize(d);
-            const ImVec2 sz(ts.x + t.S(14), chipH);
-            const ImVec2 p(std::min(aRight_.x - t.S(8), ctx.layout.screenW - sz.x - 4.0f), aCen_.y - sz.y * 0.5f);
-            ember::RoundRect(gui, p, sz, t.glass, t.edge, sz.y * 0.5f, 1.0f);
-            ember::TextCenter(gui, p.x + sz.x * 0.5f, p.y + (sz.y - gui->GetTextLineHeight()) * 0.5f, distCol, d);
-        }
         gui->PopFont();
-        infoBottom_ = std::max(resY + (res.empty() ? 0.0f : chipH), projected ? resY : nameY + pillH);
+        const float stackBottom = res.empty() ? nameY + pillH : std::max(resY + chipH, nameY + pillH);
+        infoBottom_              = projected ? stackBottom : nameY + pillH;
     }
 
-    void TargetModule::Render(Context& ctx, IGuiManager* gui)
+    void TargetModule::Render(Context& ctx, host::Gui* gui)
     {
         if (!show_ || ctx.white == nullptr)
             return;
+        // The old zone's entities can still be readable while this flag is set.
+        if (mod::Zoning(ctx))
+        {
+            pulseStart_ = -100;
+            pulseActor_ = 0;
+            pulseKind_  = 0;
+            pulseLabel_.clear();
+            prevIdx_ = 0;
+            prevPos_ = ImVec2(-1, -1);
+            hpIdx_   = 0;
+            return;
+        }
         auto* mm  = ctx.core->GetMemoryManager();
         auto* ent = mm != nullptr ? mm->GetEntity() : nullptr;
         const uint32_t idx = CurrentTargetIndex(ctx.core);
@@ -580,7 +624,8 @@ namespace farplaneui
             ImVec2 s{};
             // Preferred: the host draws a solid ring inside the 3D scene (occluded by the mob and
             // terrain). The dotted 2D ring is only the fallback when that isn't running.
-            const bool ring3d = ctx.ring.hooked && ctx.ring.drawnFrame != 0xFFFFFFFFu && ctx.camera.frame - ctx.ring.drawnFrame <= 2;
+            // Drawn by the host in the last two frames: in the 3D scene, or over it while a plugin copies the scene.
+            const bool ring3d = ctx.ring.drawnFrame != 0xFFFFFFFFu && ctx.camera.frame - ctx.ring.drawnFrame <= 2;
             // Claim colour, range, HP easing and the pulse feed both the 3D ring and the 2D labels.
             const double now   = NowS();
             const float dt     = static_cast<float>(std::clamp(now - lastFrameAt_, 0.0, 0.1));
@@ -623,7 +668,17 @@ namespace farplaneui
                 rearIn = len > 0.01f && len < radius + kRangeMelee && (dx * rx + dy * ry) / len > std::cos(0.7854f);
             }
             const float scaleRes = ctx.layout.screenH / 1080.0f;
-            if (ring_ && mode >= 0)
+            // Ember Glow outlines the target's model instead, so no ground ring under it. Only while the outline really
+            // draws (stencil there, no fault, something outlined last frame); otherwise the ring stays as the fallback.
+            bool outlined = false;
+            if (const GlowSet& gs = ctx.glow; gs.on && !gs.stats.noStencil && gs.stats.faults == 0 && gs.stats.owned > 0)
+            {
+                const uintptr_t actor = ent->GetActorPointer(idx);
+                for (int k = 0; k < gs.count && !outlined; ++k)
+                    outlined = actor != 0 && gs.e[k].actor == actor;
+            }
+            const bool showRing = ring_ && mode >= 0 && !outlined;
+            if (showRing)
             {
                 auto& r      = ctx.ring;
                 r.want       = true;
@@ -632,6 +687,10 @@ namespace farplaneui
                 r.yaw        = yaw;
                 r.style      = style_;
                 r.color      = style_ == 2 ? Rgba{0.97f, 0.94f, 0.74f, 1.0f} : claim;
+                // Unclaimed monster: the nameplate's colour, so the plate, the ring and the target bar agree. A claim
+                // (yours, your party's, another group's) says more once the fight starts.
+                if (aggroRing_ && style_ != 2 && rendered::IsMonster(ent->GetSpawnFlags(idx)) && ent->GetClaimStatus(idx) == 0)
+                    r.color = ember::Hex(aggro::ColorOf(mod::MobStance(ctx, static_cast<uint16_t>(idx))));
                 // Readying a TP move: red-orange; casting: violet. Eased in over 0.15 s, out over the last 0.3 s.
                 if (warnColors_ && pulsing && pulseKind_ != 0)
                 {
@@ -648,7 +707,7 @@ namespace farplaneui
                 r.tickColor  = tickCol;
                 r.pulseAge   = pulsing ? pulseAge : -1.0f;
             }
-            if (ring_ && mode >= 0 && !ring3d)
+            if (showRing && !ring3d)
             {
                 constexpr int kDots = 72;
                 for (int i = 0; i < kDots; ++i)
@@ -699,10 +758,12 @@ namespace farplaneui
                     rightPt = q;
             }
             const bool hasCentre = hasNear && P(0, 0, centrePt);
-            const bool showInfo  = info_ && style_ != 2;
+            // A FarplaneUI nameplate over this target already shows its name, level, distance and HP.
+            const bool plated    = ctx.plateTarget == idx && ctx.camera.frame - ctx.plateTargetFrame <= 2;
+            const bool showInfo  = info_ && style_ != 2 && !plated;
             if (showInfo)
                 RenderRingInfo(ctx, gui, idx, hasCentre, farPt, nearPt, rightPt, centrePt, dist, hpShown_, claim, tickCol);
-            if (bar_ && style_ == 0 && hasNear && !showInfo)
+            if (bar_ && style_ == 0 && hasNear && !showInfo && !plated)
             {
                 // Hairline: HP pill under the ring with the percentage below it.
                 const float pw = 120.0f * scaleRes, ph = 7.0f * scaleRes;
@@ -715,7 +776,7 @@ namespace farplaneui
                 ember::TextCenter(gui, nearPt.x, pp.y + ph + 2, et.ivory, label);
                 gui->PopFont();
             }
-            if (style_ == 1 && mode >= 0)
+            if (style_ == 1 && mode >= 0 && !plated)
             {
                 gui->PushFont(nullptr, std::max(9.0f, 11.0f * scaleRes));
                 // NN% above the end of the HP arc.
@@ -728,9 +789,9 @@ namespace farplaneui
                     ember::TextCenter(gui, cap.x + 1, cap.y - 14.0f * scaleRes - gui->GetTextLineHeight() + 1, Rgba{0, 0, 0, 0.8f}, label);
                     ember::TextCenter(gui, cap.x, cap.y - 14.0f * scaleRes - gui->GetTextLineHeight(), et.ivory, label);
                 }
-                // Distance pill past the tick on the left side.
+                // Distance pill past the tick on the left side, unless the name pill (ring info) carries it.
                 ImVec2 tick{};
-                if (P(-radius * 1.14f, 0, tick) && OnScreen(tick))
+                if (!showInfo && P(-radius * 1.14f, 0, tick) && OnScreen(tick))
                 {
                     char d[16]{};
                     ::sprintf_s(d, "%.1fy", static_cast<double>(dist));
@@ -750,7 +811,7 @@ namespace farplaneui
                 ember::TextCenter(gui, nearPt.x, ly, et.ivory, pulseLabel_.c_str());
                 gui->PopFont();
             }
-            if (bar_ && style_ == 2)
+            if (bar_ && style_ == 2 && !plated)
             {
                 // Slim bar with the percentage underneath (no name; the game's target window has it).
                 const int pct  = static_cast<int>(ent->GetHPPercent(idx));

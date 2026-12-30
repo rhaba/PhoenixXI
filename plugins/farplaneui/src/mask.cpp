@@ -7,6 +7,8 @@
  */
 
 #include "mask.hpp"
+#include "ember.hpp"
+#include "lockbits.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -56,6 +58,26 @@ namespace farplaneui
             auto toByte = [](float v) { return static_cast<DWORD>(std::floor(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f)); };
             return D3DCOLOR_ARGB(toByte(c.a * alpha), toByte(c.r), toByte(c.g), toByte(c.b));
         }
+
+        // Times one part of the dock draw while /fpui perf runs.
+        struct PartTime
+        {
+            MaskProbe& probe;
+            MaskProbe::Part part;
+            std::chrono::steady_clock::time_point start;
+            PartTime(MaskProbe& p, MaskProbe::Part which) : probe(p), part(which)
+            {
+                if (probe.on)
+                    start = std::chrono::steady_clock::now();
+            }
+            ~PartTime()
+            {
+                if (probe.on)
+                    probe.parts[part].Add(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), probe.frame);
+            }
+            PartTime(const PartTime&) = delete;
+            auto operator=(const PartTime&) -> PartTime& = delete;
+        };
 
         // flyPos(): a looping rise, side-to-side sway plus a smaller, faster circle.
         void FlyPos(const Fly& f, float t, float& x, float& y)
@@ -130,14 +152,15 @@ namespace farplaneui
         if (FAILED(device_->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex)) || tex == nullptr)
             return false;
         D3DLOCKED_RECT lr{};
-        if (FAILED(tex->LockRect(0, &lr, nullptr, 0)))
+        uint8_t* const texBits = LockBits(tex, lr);
+        if (texBits == nullptr)
         {
             tex->Release();
             return false;
         }
         for (UINT y = 0; y < h; ++y)
         {
-            auto* row = reinterpret_cast<DWORD*>(static_cast<uint8_t*>(lr.pBits) + static_cast<size_t>(y) * static_cast<size_t>(lr.Pitch));
+            auto* row = reinterpret_cast<DWORD*>(texBits + static_cast<size_t>(y) * static_cast<size_t>(lr.Pitch));
             for (UINT x = 0; x < w; ++x)
             {
                 const float fx = (static_cast<float>(x) + 0.5f) / static_cast<float>(w);
@@ -173,12 +196,19 @@ namespace farplaneui
             image_->Release();
         image_ = nullptr;
         imageFile_.clear();
+        imageChoice_.clear();
         for (auto& t : textures_)
         {
             if (t.tex != nullptr)
                 t.tex->Release();
             t = Texture{};
         }
+        if (labelFont_ != nullptr)
+        {
+            labelFont_->Release();
+            labelFont_ = nullptr;
+        }
+        labelFontPx_ = 0;
         if (sprite_ != nullptr)
         {
             sprite_->Release();
@@ -345,20 +375,28 @@ namespace farplaneui
             return;
         drawnThisFrame_ = true;
         if (beforeDraw_ != nullptr)
+        {
+            PartTime timing(probe_, MaskProbe::Front);
             beforeDraw_(beforeDrawUser_);
+        }
 
         if (!s.enabled || hidden)
         {
             ++stats_.hidden;
             top_ = -1.0f;
-            // Band off: the dock still draws (under the UI) unless hidden for a cutscene.
-            if (!hidden && !overlay_.empty() && SUCCEEDED(sprite_->Begin()))
+            // Band off: the dock and the player status icons still draw (under the UI) unless hidden
+            // for a cutscene.
+            if (!hidden && (!overlay_.empty() || !labels_.empty()))
             {
                 inMaskDraw_ = true;
                 if (stateBlock_ != 0)
                     device_->CaptureStateBlock(stateBlock_);
-                DrawOverlay();
-                sprite_->End();
+                if (!overlay_.empty() && SUCCEEDED(sprite_->Begin()))
+                {
+                    DrawOverlay();
+                    sprite_->End();
+                }
+                DrawLabels();
                 if (stateBlock_ != 0)
                     device_->ApplyStateBlock(stateBlock_);
                 inMaskDraw_ = false;
@@ -371,11 +409,68 @@ namespace farplaneui
 
         inMaskDraw_ = true;
         if (stateBlock_ != 0)
+        {
+            PartTime timing(probe_, MaskProbe::Capture);
             device_->CaptureStateBlock(stateBlock_);
+        }
         DrawBand(s, c);
+        {
+            PartTime timing(probe_, MaskProbe::Labels);
+            DrawLabels(); // after the sprite batch: D3D8 fonts draw on their own, still before the game's UI
+        }
         if (stateBlock_ != 0)
+        {
+            PartTime timing(probe_, MaskProbe::Restore);
             device_->ApplyStateBlock(stateBlock_); // hand the game back exactly the state it set
+        }
         inMaskDraw_ = false;
+    }
+
+    void Mask::EnsureLabelFont(int px)
+    {
+        if (px < 8)
+            px = 8;
+        if (labelFont_ != nullptr && labelFontPx_ == px)
+            return;
+        if (labelFont_ != nullptr)
+            labelFont_->Release();
+        labelFont_   = nullptr;
+        labelFontPx_ = 0;
+        if (device_ == nullptr)
+            return;
+        const HFONT face = ::CreateFontA(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Tahoma");
+        if (face == nullptr)
+            return;
+        ID3DXFont* font = nullptr;
+        const HRESULT hr = ::D3DXCreateFont(device_, face, &font);
+        ::DeleteObject(face);
+        if (FAILED(hr) || font == nullptr)
+            return;
+        labelFont_   = font;
+        labelFontPx_ = px;
+    }
+
+    // Timers under the status icons. The sprite batch has already ended; this still runs inside the under-UI
+    // draw, so a menu or the macro bar painted afterwards covers the text.
+    void Mask::DrawLabels(void)
+    {
+        if (labels_.empty() || labelPx_ <= 0 || device_ == nullptr)
+            return;
+        EnsureLabelFont(labelPx_);
+        if (labelFont_ == nullptr || FAILED(labelFont_->Begin()))
+            return;
+        for (const auto& lb : labels_)
+        {
+            if (lb.text[0] == '\0' || lb.w <= 0.0f)
+                continue;
+            RECT box{static_cast<LONG>(lb.x), static_cast<LONG>(lb.y), static_cast<LONG>(lb.x + lb.w), static_cast<LONG>(lb.y + labelPx_ + 4)};
+            RECT shadow = box;
+            ::OffsetRect(&shadow, 1, 1);
+            labelFont_->DrawTextA(lb.text, -1, &shadow, DT_CENTER | DT_TOP | DT_NOCLIP, 0xD9000000u);
+            labelFont_->DrawTextA(lb.text, -1, &box, DT_CENTER | DT_TOP | DT_NOCLIP, lb.argb);
+        }
+        labelFont_->End();
     }
 
     // -------------------------------------------------------------------------------------------
@@ -390,7 +485,15 @@ namespace farplaneui
         const RECT rect{0, 0, static_cast<LONG>(tx.w), static_cast<LONG>(tx.h)};
         const D3DXVECTOR2 scale(w / static_cast<float>(tx.w), h / static_cast<float>(tx.h));
         const D3DXVECTOR2 pos(x, y);
+        ++probe_.pictures;
         sprite_->Draw(tx.tex, &rect, &scale, nullptr, 0.0f, &pos, Argb(c, alpha));
+    }
+
+    // One pyrefly picture, drawn with all the others at the end of DrawFlies.
+    void Mask::AddFly(Tex t, float x, float y, float w, float h, const Rgba& c, float alpha)
+    {
+        ++probe_.pictures;
+        (t == Tex::Dot ? flyDots_ : flyMotes_).Add(x, y, w, h, Argb(c, alpha));
     }
 
     // Host quads (sprite already begun). UVs are 0..1 of the image; D3DX may have padded the texture.
@@ -408,6 +511,7 @@ namespace farplaneui
             const float sw = static_cast<float>(std::max<LONG>(1, rect.right - rect.left)), sh = static_cast<float>(std::max<LONG>(1, rect.bottom - rect.top));
             const D3DXVECTOR2 scale(q.w / sw, q.h / sh);
             const D3DXVECTOR2 pos(q.x, q.y);
+            ++probe_.pictures;
             sprite_->Draw(q.tex, &rect, &scale, nullptr, 0.0f, &pos, Argb(q.color, 1.0f));
         }
     }
@@ -417,6 +521,10 @@ namespace farplaneui
     {
         if (choice == "off" || device_ == nullptr)
             return nullptr;
+        if (choice == imageChoice_ && screenW_ == imageScreenW_)
+            return image_; // looking for the files again every frame is a disk visit each
+        imageChoice_     = choice;
+        imageScreenW_    = screenW_;
         std::string file = choice;
         // Families sized for 1024 / 1920 / 2560 wide screens; the closest width that exists is used.
         //   auto    = tall mask, 440 px at 1920 (rises past the strip panels; the default)
@@ -437,7 +545,7 @@ namespace farplaneui
                         best = std::abs(widths[i] - static_cast<int>(screenW_)), file = name;
                 }
             if (best == (1 << 30))
-                return nullptr;
+                file.clear();
         }
         if (file == imageFile_)
             return image_;
@@ -445,6 +553,8 @@ namespace farplaneui
             image_->Release();
         image_     = nullptr;
         imageFile_ = file;
+        if (file.empty())
+            return nullptr;
         D3DXIMAGE_INFO info{};
         if (SUCCEEDED(::D3DXCreateTextureFromFileExA(device_, (assetDir_ + "artkit\\" + file).c_str(), D3DX_DEFAULT, D3DX_DEFAULT, 1, 0, D3DFMT_A8R8G8B8,
                 D3DPOOL_MANAGED, D3DX_DEFAULT, D3DX_DEFAULT, 0x00000000, &info, nullptr, &image_)) && image_ != nullptr)
@@ -489,31 +599,34 @@ namespace farplaneui
         if (FAILED(sprite_->Begin()))
             return;
 
-        if (IDirect3DTexture8* img = BandImage(s.maskImage); img != nullptr && imageW_ > 0)
         {
-            // Background image across the full width, anchored to the bottom (its height follows the width).
-            const float ih = static_cast<float>(imageH_) * (w / static_cast<float>(imageW_));
-            const RECT rect{0, 0, static_cast<LONG>(imageTexW_), static_cast<LONG>(imageTexH_)};
-            const D3DXVECTOR2 scale(w / static_cast<float>(imageTexW_), ih / static_cast<float>(imageTexH_));
-            const D3DXVECTOR2 pos(0.0f, h - ih);
-            sprite_->Draw(img, &rect, &scale, nullptr, 0.0f, &pos, Argb(Rgba{1, 1, 1, 1}, std::clamp(s.maskImageOpacity, 0.0f, 1.0f)));
-        }
-        else
-        {
-            // soft fade above the band
-            if (s.fade > 0)
-                Draw(Tex::VGradUp, 0, top - fade, w, fade, bodyTop, a);
-            // body: charcoal base, misty slate glow toward the top, faint mist just under the edge
-            Draw(Tex::White, 0, top, w, bh, c.abyss, std::min(1.0f, a + 0.06f));
-            // fade out under the band's bottom edge, into the space kept for the chat input bar
-            const float gap = h - bottom;
-            if (gap > 0)
-                Draw(Tex::VGradDown, 0, bottom, w, std::min(gap, 12.0f), c.abyss, std::min(1.0f, a + 0.06f));
-            Draw(Tex::VGradDown, 0, top, w, std::max(1.0f, bh * 0.6f), bodyTop, a);
-            Draw(Tex::VGradDown, 0, top, w, 18, c.border, 0.35f * a);
+            PartTime timing(probe_, MaskProbe::Image);
+            if (IDirect3DTexture8* img = BandImage(s.maskImage); img != nullptr && imageW_ > 0)
+            {
+                // Background image across the full width, anchored to the bottom (its height follows the width).
+                const float ih = static_cast<float>(imageH_) * (w / static_cast<float>(imageW_));
+                const RECT rect{0, 0, static_cast<LONG>(imageTexW_), static_cast<LONG>(imageTexH_)};
+                const D3DXVECTOR2 scale(w / static_cast<float>(imageTexW_), ih / static_cast<float>(imageTexH_));
+                const D3DXVECTOR2 pos(0.0f, h - ih);
+                sprite_->Draw(img, &rect, &scale, nullptr, 0.0f, &pos, Argb(Rgba{1, 1, 1, 1}, std::clamp(s.maskImageOpacity, 0.0f, 1.0f)));
+            }
+            else
+            {
+                // soft fade above the band
+                if (s.fade > 0)
+                    Draw(Tex::VGradUp, 0, top - fade, w, fade, bodyTop, a);
+                // body: charcoal base, misty slate glow toward the top, faint mist just under the edge
+                Draw(Tex::White, 0, top, w, bh, c.abyss, std::min(1.0f, a + 0.06f));
+                // fade out under the band's bottom edge, into the space kept for the chat input bar
+                const float gap = h - bottom;
+                if (gap > 0)
+                    Draw(Tex::VGradDown, 0, bottom, w, std::min(gap, 12.0f), c.abyss, std::min(1.0f, a + 0.06f));
+                Draw(Tex::VGradDown, 0, top, w, std::max(1.0f, bh * 0.6f), bodyTop, a);
+                Draw(Tex::VGradDown, 0, top, w, 18, c.border, 0.35f * a);
+            }
         }
         // accent line with a glow
-        if (s.accentLine)
+        if (ember::DrawsBandLine(s.accentLine, ember::On()))
         {
             Draw(Tex::HFade, 0, top - 3, w, 6, c.accent(), 0.22f * a);
             Draw(Tex::HFade, 0, top - 1, w, 2, c.accent(), 0.95f);
@@ -523,10 +636,16 @@ namespace farplaneui
         const float dt  = last_ >= 0.0 ? static_cast<float>(std::clamp(t - last_, 0.0, 0.1)) : 0.0f;
         last_           = t;
         // float precision is fine for hours of uptime at the frequencies used here
-        DrawFlies(s, c, w, top, bottom, dt, static_cast<float>(std::fmod(t, 100000.0)));
+        {
+            PartTime timing(probe_, MaskProbe::Flies);
+            DrawFlies(s, c, w, top, bottom, dt, static_cast<float>(std::fmod(t, 100000.0)));
+        }
 
         // Order: mask image, Sending sprites, then the Ember dock on top of both.
-        DrawOverlay();
+        {
+            PartTime timing(probe_, MaskProbe::Overlay);
+            DrawOverlay();
+        }
 
         // Setup outline (Lua drew it with ImGui's foreground draw list; we use the same sprites).
         if (setup_)
@@ -591,19 +710,19 @@ namespace farplaneui
             const float size = f.r * (0.6f + 1.5f * k);
             // Scale opacity during initial growth to avoid stacking a full tail at the head.
             const float a = life * std::pow(k, 1.7f) * std::min(1.0f, span / 0.4f) * pulse;
-            Draw(Tex::Mote, px - size, py - size, size * 2, size * 2, glow, a * 0.25f);
+            AddFly(Tex::Mote, px - size, py - size, size * 2, size * 2, glow, a * 0.25f);
             const float soft = size * 1.3f;
-            Draw(Tex::Mote, px + nx - soft, py + ny - soft, soft * 2, soft * 2, veil, a * 0.10f);
+            AddFly(Tex::Mote, px + nx - soft, py + ny - soft, soft * 2, soft * 2, veil, a * 0.10f);
         }
         // Diffuse bloom and a pearl core; no lens ring or sharp white disc.
         const float g = f.r * 5.0f;
-        Draw(Tex::Mote, x - g, y - g, g * 2, g * 2, glow, 0.24f * life * pulse);
+        AddFly(Tex::Mote, x - g, y - g, g * 2, g * 2, glow, 0.24f * life * pulse);
         const float inner = f.r * 2.2f;
-        Draw(Tex::Mote, x - inner, y - inner, inner * 2, inner * 2, veil, 0.60f * life * pulse);
+        AddFly(Tex::Mote, x - inner, y - inner, inner * 2, inner * 2, veil, 0.60f * life * pulse);
         const float core = f.r * 1.15f;
-        Draw(Tex::Mote, x - core, y - core, core * 2, core * 2, Rgba{1.0f, 0.98f, 0.93f, 1.0f}, 0.95f * life);
+        AddFly(Tex::Mote, x - core, y - core, core * 2, core * 2, Rgba{1.0f, 0.98f, 0.93f, 1.0f}, 0.95f * life);
         const float spark = f.r * 0.32f;
-        Draw(Tex::Dot, x - spark, y - spark, spark * 2, spark * 2, Rgba{1, 1, 1, 1}, 0.72f * life * pulse);
+        AddFly(Tex::Dot, x - spark, y - spark, spark * 2, spark * 2, Rgba{1, 1, 1, 1}, 0.72f * life * pulse);
     }
 
     void Mask::DrawFlies(const Settings& s, const Palette& c, float w, float top, float bottom, float dt, float t)
@@ -620,6 +739,8 @@ namespace farplaneui
         if (flies_.size() > want)
             flies_.resize(want);
 
+        flyMotes_.Clear();
+        flyDots_.Clear();
         for (auto& f : flies_)
         {
             f.y -= f.speed * dt;
@@ -642,10 +763,13 @@ namespace farplaneui
                 const float flicker = 0.75f + 0.25f * std::sin(t * 3.1f + f.phase * 2.0f);
                 const Rgba& color   = f.warm ? c.warn() : c.info();
                 const float g       = f.r * 3.2f;
-                Draw(Tex::Mote, x - g, y - g, g * 2, g * 2, color, 0.55f * life * flicker);
-                Draw(Tex::Dot, x - f.r, y - f.r, f.r * 2, f.r * 2, color, 0.9f * life * flicker);
+                AddFly(Tex::Mote, x - g, y - g, g * 2, g * 2, color, 0.55f * life * flicker);
+                AddFly(Tex::Dot, x - f.r, y - f.r, f.r * 2, f.r * 2, color, 0.9f * life * flicker);
             }
         }
+        // Every mote, then every dot: two draws for the whole flock, where the sprite made one per picture.
+        flyMotes_.Draw(device_, TexHandle(Tex::Mote));
+        flyDots_.Draw(device_, TexHandle(Tex::Dot));
     }
 
 } // namespace farplaneui

@@ -12,7 +12,7 @@
 #pragma once
 #endif
 
-#include "Ashita.h"
+#include "host/host.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -104,7 +104,7 @@ namespace farplaneui
      */
     class ScopedTheme
     {
-        IGuiManager* gui_;
+        host::Gui* gui_;
         int colors_{0};
         int vars_{0};
 
@@ -125,7 +125,7 @@ namespace farplaneui
         }
 
     public:
-        ScopedTheme(IGuiManager* gui, const Palette& c, float windowAlpha = 0.94f)
+        ScopedTheme(host::Gui* gui, const Palette& c, float windowAlpha = 0.94f)
             : gui_{gui}
         {
             const Rgba clear{0, 0, 0, 0};

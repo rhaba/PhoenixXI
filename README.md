@@ -16,7 +16,7 @@ addon once its exact version is listed as **Approved** below and on Phoenix's
 | [enemybar](addons/enemybar) | 1.5.1 | Approved 2026-10-05 | 2026-10-02 | Phoenix staff | Display only, sends nothing. Port of enemybar2; distance display off by default. |
 | [tTimers (party fork)](addons/ttimers) | 0.25-party.5 | Approved 2026-10-05 | 2026-10-02 | Phoenix staff | Fork of approved tTimers 0.25: party job ability recasts, theme, skin. |
 | [questtracker](addons/questtracker) | 0.3.1 | Pending review | 2026-10-05 | | Display only, sends nothing. Quest tracker with next steps, item / key item checks and kill counters. |
-| [FarplaneUI](plugins/farplaneui) (plugin) | 0.11.9 | Pending review | 2026-11-17 | | Ashita v4 plugin (C++), source included. One outgoing packet (cancel a status effect, on request). Replaces and hides parts of the game UI; starts once logged in, no linkshell required. |
+| [FarplaneUI](plugins/farplaneui) (plugin) | 3.39 | Approved 2026-12-04 | 2026-11-17 | Phoenix staff | Ashita v4 plugin (C++), source included. Replaces and hides parts of the game UI. The approval covers updates. Its page lists what it sends. |
 
 Not approved (reviewed 2026-10-05) and removed from this repository:
 
@@ -27,7 +27,8 @@ Not approved (reviewed 2026-10-05) and removed from this repository:
 Any change that adds or modifies a feature makes a new version that has to be submitted for
 review again. Staff have said cosmetic or visual changes that don't affect how an addon works
 don't need resubmitting. Every update still gets a new version number and a new row here, and
-each addon's README lists a SHA-256 for every file in that exact version.
+each addon's README lists a SHA-256 for every file in that exact version. FarplaneUI is the
+exception: staff approved it as a whole, so its updates aren't resubmitted.
 
 ## Install
 
@@ -35,6 +36,7 @@ Copy an addon's folder from `addons/` into `<Ashita>/addons/`, then `/addon load
 
 Plugins (`plugins/`) are C++ DLLs: copy the `plugins/` and `resources/` folders inside a plugin's
 folder into your Ashita folder, then `/load <name>`. Their source is published alongside the DLL.
+FarplaneUI installs with its own installer; see its page.
 
 ## For reviewers
 

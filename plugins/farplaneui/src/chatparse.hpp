@@ -5,14 +5,14 @@
  *   0x1E nn   color escape, palette 1 (nn = 0x01 resets to the channel color)
  *   0x1F nn   color escape, palette 2 (mode colors)
  *   0x7F nn   client control pair (prompts, item/key-item link markers) - dropped
- *   0xFD .. 0xFD  raw auto-translate token - expanded with IChatManager::ParseAutoTranslate
+ *   0xFD .. 0xFD  raw auto-translate token - expanded with host::Chat::ParseAutoTranslate
  *   0xEF 0x27 / 0xEF 0x28  auto-translate brackets - rendered as { }
  *   0xEF 0x1F..0x26        element glyphs - rendered as [Fire] .. [Dark]
  *   0x07                   soft line break - rendered as a space
  * Everything else outside ASCII is converted cp932 -> UTF-16 -> UTF-8 (MultiByteToWideChar).
  *
- * Written from the format description (FancyChat's GPL-3 tables are not copied). Inline palette
- * colors are approximated with the art kit (see README).
+ * Written from the format description (FancyChat's GPL-3 tables are not copied). The escape
+ * byte is kept on the segment so the chat window can color it from the game's palette.
  */
 
 #ifndef FARPLANEUI_CHATPARSE_HPP_INCLUDED
@@ -22,7 +22,7 @@
 #pragma once
 #endif
 
-#include "Ashita.h"
+#include "host/host.hpp"
 
 #include <cstdint>
 #include <string>
@@ -52,7 +52,7 @@ namespace farplaneui::chat
     };
 
     // Decodes one raw line (may contain several physical lines separated by \n / \r).
-    auto Decode(IChatManager* chat, const char* raw) -> std::vector<std::vector<Segment>>;
+    auto Decode(host::Chat* chat, const char* raw) -> std::vector<std::vector<Segment>>;
     auto PlainText(const std::vector<Segment>& segs) -> std::string;
 } // namespace farplaneui::chat
 

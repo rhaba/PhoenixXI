@@ -97,6 +97,8 @@ namespace farplaneui
         auto Placeholder(uint32_t serverId) const -> const NmRecord*;
         auto Notorious(uint32_t serverId) const -> const NmRecord*;
         static auto SameName(const char* a, const char* b) -> bool;
+        // The key SameName compares: letters and digits only, lower case.
+        static auto NameKey(const char* s) -> std::string;
         auto Zone(void) const -> uint32_t { return zone_; }
         auto Count(void) const -> size_t { return byIndex_.size() + byName_.size(); }
         auto Status(void) const -> const std::string& { return status_; }

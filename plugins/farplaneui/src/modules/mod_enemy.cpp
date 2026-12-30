@@ -7,6 +7,7 @@
  * outlined; clicking a row targets that monster.
  */
 #include "common.hpp"
+#include "../rendered.hpp"
 
 #include <chrono>
 
@@ -23,27 +24,29 @@ namespace farplaneui
             using namespace std::chrono;
             return duration<double>(steady_clock::now().time_since_epoch()).count();
         }
-        auto Bits(const uint8_t* d, uint32_t size, uint32_t pos, uint32_t count) -> uint32_t
-        {
-            uint32_t v = 0;
-            for (uint32_t i = 0; i < count; ++i)
-            {
-                const uint32_t b = pos + i;
-                if (b / 8 >= size)
-                    break;
-                v |= static_cast<uint32_t>((d[b / 8] >> (b % 8)) & 1u) << i;
-            }
-            return v;
-        }
     } // namespace
 
     // A monster acting on a party member (action packet: actor @40, first target @150).
-    void EnemyModule::IncomingPacket(Context& ctx, uint16_t id, uint32_t size, const uint8_t* data)
+    void EnemyModule::IncomingPacket(Context& ctx, const packets::Packet& in)
     {
-        if (id != 0x028 || data == nullptr)
+        if (in.Zoning())
+        {
+            aggro_.clear();
+            return;
+        }
+        if (ctx.action == nullptr)
+            return;
+        // Expiry runs in Render, which returns at once while the list is hidden: record nothing then, or the
+        // map grows until the next zone.
+        if (!show_)
+        {
+            aggro_.clear();
+            return;
+        }
+        const uint32_t actor = ctx.action->actor, target = ctx.action->firstTargetId;
+        if ((actor & 0xFF000000u) != 0x01000000u) // monsters / NPCs only, not party members curing each other
             return;
         auto* party = ctx.core->GetMemoryManager()->GetParty();
-        const uint32_t actor = Bits(data, size, 40, 32), target = Bits(data, size, 150, 32);
         for (uint32_t s = 0; s < 18; ++s)
             if (party->GetMemberIsActive(s) != 0 && party->GetMemberServerId(s) == target)
             {
@@ -52,10 +55,15 @@ namespace farplaneui
             }
     }
 
-    void EnemyModule::Render(Context& ctx, IGuiManager* gui)
+    void EnemyModule::Render(Context& ctx, host::Gui* gui)
     {
         if (!show_)
             return;
+        if (mod::Zoning(ctx))
+        {
+            aggro_.clear();
+            return;
+        }
         auto* mm    = ctx.core->GetMemoryManager();
         auto* ent   = mm != nullptr ? mm->GetEntity() : nullptr;
         auto* party = mm != nullptr ? mm->GetParty() : nullptr;
@@ -103,8 +111,7 @@ namespace farplaneui
         {
             for (const uint32_t i : mod::NearbyMobs(ctx))
             {
-                if (ent->GetRawEntity(i) == nullptr || (ent->GetSpawnFlags(i) & 0x10u) == 0 || (ent->GetRenderFlags0(i) & 0x4200u) != 0x200u ||
-                    ent->GetHPPercent(i) == 0)
+                if (!rendered::IsLivingEnemy(ent->GetRawEntity(i) != nullptr, ent->GetSpawnFlags(i), ent->GetRenderFlags0(i), ent->GetHPPercent(i)))
                     continue;
                 const uint32_t claim = ent->GetClaimStatus(i);
                 const bool claimed   = inParty(claim, 0);
@@ -159,7 +166,7 @@ namespace farplaneui
                 const ImVec2 bp = gui->GetCursorScreenPos();
                 const float hp  = r.hp / 100.0f;
                 const Rgba fill = hp > 0.5f ? Rgba{0.55f, 0.82f, 0.62f, 1.0f} : hp > 0.25f ? art::amber : ctx.palette->danger;
-                mod::DrawBar(ctx, gui, bp, ImVec2(barW, mod::kStripBarH), hp, fill, 1.0f, true);
+                mod::DrawBar(ctx, gui, bp, ImVec2(barW, mod::kStripBarH), hp, fill, 1.0f, false);
                 char hpText[8]{};
                 ::sprintf_s(hpText, "%d%%", r.hp);
                 gui->SetCursorScreenPos(ImVec2(bp.x + w - gui->CalcTextSize(hpText).x, bp.y + (mod::kStripBarH - lineH) * 0.5f));
@@ -174,10 +181,10 @@ namespace farplaneui
             }
             gui->Dummy(ImVec2(w, 0));
         }
-        mod::EndPanel(p, &user_, false, ctx);
+        mod::EndPanel(p, &user_, false, ctx, "enemies");
     }
 
-    void EnemyModule::Load(IConfigurationManager* cfg, const char* alias)
+    void EnemyModule::Load(host::Config* cfg, const char* alias)
     {
         constexpr const char* S = "enemies";
         show_        = cfg->GetBool(alias, S, "show", show_);
@@ -186,7 +193,7 @@ namespace farplaneui
         maxRows_     = std::clamp(cfg->GetInt32(alias, S, "rows", maxRows_), 1, 16);
         ui::LoadRect(cfg, alias, S, "win", user_);
     }
-    void EnemyModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void EnemyModule::Save(host::Config* cfg, const char* alias) const
     {
         constexpr const char* S = "enemies";
         ui::SetB(cfg, alias, S, "show", show_);
@@ -217,7 +224,7 @@ namespace farplaneui
         ctx.MarkDirty();
         return true;
     }
-    void EnemyModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void EnemyModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         bool ch = g.Toggle("Enabled", "Monsters engaged with your party, on the left of the screen.", show_);

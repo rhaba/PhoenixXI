@@ -11,11 +11,26 @@
  * Re-implemented in C++ (no code copied); only the published signatures/offsets are reused.
  * Restored to visible on toggle-off and in Release().
  *
- * Other native windows by name (status icons, cast bar, the "Target" window): the client keeps a
- * static table of its menus, each entry the 16-byte name "menu    <name8>" followed by 16 zero bytes
- * and, at +0x20, the address of the slot holding that menu's object (the lookup XIUI uses). The
- * object takes the same visibility bytes as the party frames above. The clock is toggled with the
- * game's own /clock off and /clock on.
+ * Other native windows by name (status icons, cast bar, the solo gauge, the
+ * expanded log, and the network / title / help strips): the client keeps a static table of its
+ * menus, each entry the 16-byte name "menu    <name8>" followed by 16 zero bytes and, at +0x20,
+ * the address of the slot holding that menu's object. The object takes the same visibility bytes
+ * as the party frames above. Each of those names is its own object, so hiding one does not blank
+ * a neighbor.
+ *
+ * The target box ("targetwi") is never hidden that way: the game draws the cursor over your target and the sub-target's
+ * cursor in that window's draw, so they went with it (2026-12-26). It's moved off the screen instead (targetbox.hpp,
+ * mod_cmdmenu.cpp). hideparty's target slot is the cursor's own and isn't written either.
+ *
+ * The bottom-right player frame is the party window's plate (the solo plate when alone). On a
+ * bite the client draws the fatigue bars from that object's callback while its byte +0x40 is set.
+ * Forcing +0x40 from the prim draw left the plate on that path after the fight, so HP and MP
+ * stayed at 0 even after unload, and the fatigue bar did not appear (2026-11-04, five fights,
+ * farplaneui_native.log "root" counts with "other 0"). That byte is no longer written. While no
+ * fish is on the line it is cleared if a previous fight left it set, so the real bars draw again.
+ * With FarplaneUI's fishing bar on, the plate and its gauge stay hidden through the fight (nativeui.hpp).
+ *
+ * The clock is toggled with the game's own /clock off and /clock on.
  *
  * Native compass: not a menu in the table. The client decides whether to draw it from a one-byte
  * immediate in its HUD code: sig "33C0668B81????????483DE3000000", byte at +0x24 is 1 (draw) and
@@ -25,14 +40,129 @@
  * Native chat log WINDOW: method from the FancyChat addon (ariel-logos, GPL-3,
  * https://github.com/ariel-logos/Fancychat, lib/lifecycle.lua + lib/render.lua):
  *   sig "A1????????C64059018B0D????????C6415901C20800" (the client's message-window draw routine)
- *   win1 = *(sig+0x01), win2 = *(sig+0x0B); each frame obj = *win, write uint32 0 at obj+0x34
- *   (the log window's stay-open timer), which keeps the native log collapsed (frame + old text
- *   gone) while the chat input line keeps working. Turning it off just stops the writes; the
- *   game's own timer then behaves normally again (nothing to restore).
+ *   win1 = *(sig+0x01), win2 = *(sig+0x0B); obj = *win, write uint32 0 at obj+0x34
+ *   (the log window's stay-open timer). The same routine's two immediates (sig+8 and
+ *   sig+18) are the 1s in `mov byte [reg+0x59], 1`, which marks both logs visible for
+ *   the draw that follows the call. Zeroing the timer before BeginScene does not stop
+ *   that call, so Escape closing a menu still paints the line for one frame. While the
+ *   native input is closed those immediates are 0, so the call marks the logs hidden.
+ *   An open input (the Ctrl+R tell bar) leaves them at 1. They are restored to 1 on
+ *   unload. The Escape key is not eaten.
  */
 #include "common.hpp"
+#include "gamecode.hpp"
 
+#include <algorithm>
 #include <cstring>
+#include <string>
+#include <utility>
+
+// The client's per-primitive UI draw. ebp is the primitive after the prologue.
+// g_fpFishWant is 0 except during a fish fight. While it is 0 the stub continues the draw.
+// A skipped primitive jumps to the draw's own epilogue. The party root is not skipped.
+extern "C" uintptr_t g_fpFishEarly = 0;
+extern "C" uintptr_t g_fpFishTramp = 0;
+extern "C" volatile long g_fpFishWant = 0;
+
+namespace
+{
+    struct FishHook
+    {
+        uintptr_t site{0};
+        uintptr_t page{0};
+        uint8_t saved[6]{};
+        uint8_t patched[6]{};
+        volatile uintptr_t party[3]{};
+        volatile uintptr_t gauge{0};
+        volatile long want{0};
+        volatile long rootDraws{0};
+        volatile long frameSkips{0};
+        volatile long repaired{0};
+        bool armed{false};
+        bool wasFishing{false};
+        int told{0};
+    };
+    FishHook g_fish;
+} // namespace
+
+// The draw hook is not installed. This stays so a stale patch cannot skip a plate.
+extern "C" int __cdecl FarplaneFishDecide(uintptr_t)
+{
+    return 0;
+}
+
+extern "C" __declspec(naked) void FarplaneFishDetour()
+{
+    __asm {
+        cmp dword ptr [g_fpFishWant], 0
+        je farplane_fish_draw
+        pushfd
+        pushad
+        push ebp
+        call FarplaneFishDecide
+        add esp, 4
+        mov byte ptr [esp + 1Ch], al
+        popad
+        popfd
+        test al, al
+        jz farplane_fish_draw
+        jmp dword ptr [g_fpFishEarly]
+    farplane_fish_draw:
+        jmp dword ptr [g_fpFishTramp]
+    }
+}
+
+namespace
+{
+    // Not installed. Writing the party object's fish byte from the prim draw left HP and MP at 0.
+    auto FishArm(uintptr_t, uintptr_t) -> bool
+    {
+        return false;
+    }
+
+    void FishDisarm()
+    {
+        g_fpFishWant = 0;
+        g_fish.want = 0;
+        if (!g_fish.armed)
+            return;
+        DWORD old = 0;
+        if (::VirtualProtect(reinterpret_cast<void*>(g_fish.site), 6, PAGE_EXECUTE_READWRITE, &old))
+        {
+            if (std::memcmp(reinterpret_cast<void*>(g_fish.site), g_fish.patched, 6) == 0)
+                std::memcpy(reinterpret_cast<void*>(g_fish.site), g_fish.saved, 6);
+            ::FlushInstructionCache(::GetCurrentProcess(), reinterpret_cast<void*>(g_fish.site), 6);
+            ::VirtualProtect(reinterpret_cast<void*>(g_fish.site), 6, old, &old);
+        }
+        g_fpFishEarly = 0;
+        g_fpFishTramp = 0;
+        if (g_fish.page != 0)
+            ::VirtualFree(reinterpret_cast<void*>(g_fish.page), 0, MEM_RELEASE);
+        g_fish.page = 0;
+        g_fish.site = 0;
+        g_fish.armed = false;
+    }
+
+    void FishSet(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t gauge, bool want)
+    {
+        g_fish.party[0] = a;
+        g_fish.party[1] = b;
+        g_fish.party[2] = c;
+        g_fish.gauge = gauge;
+        const long on = (want && g_fish.armed && g_fpFishEarly != 0 && g_fpFishTramp != 0) ? 1 : 0;
+        g_fish.want = on;
+        g_fpFishWant = on;
+    }
+
+    // One line when a fish takes the line, one when the fight ends (nullptr: no change).
+    auto FishObserve(bool fishing) -> const char*
+    {
+        if (fishing == g_fish.wasFishing)
+            return nullptr;
+        g_fish.wasFishing = fishing;
+        return fishing ? "fish: fight, player bars left alone" : "fish: fight ended";
+    }
+} // namespace
 
 namespace farplaneui
 {
@@ -51,7 +181,7 @@ namespace farplaneui
         }
         auto ReadU32(uintptr_t addr) -> uintptr_t
         {
-            return addr != 0 ? Ashita::Memory::SafeRead<uint32_t>(addr, 0u) : 0u;
+            return addr != 0 ? host::SafeRead<uint32_t>(addr, 0u) : 0u;
         }
         void SetVisible(uintptr_t pp, uint8_t v)
         {
@@ -61,13 +191,75 @@ namespace farplaneui
             if (obj == 0)
                 return;
             const uintptr_t prim = ReadU32(obj + 0x08);
-            if (prim == 0 || !Writable(prim + 0x69, 2))
+            if (prim == 0)
+                return;
+            // The client puts these bytes back, so they are written every frame, but only when they
+            // differ. VirtualQuery stays off the path once a write has stuck.
+            if (host::SafeRead<uint8_t>(prim + 0x69, 0xFFu) == v && host::SafeRead<uint8_t>(prim + 0x6A, 0xFFu) == v)
+                return;
+            if (!Writable(prim + 0x69, 2))
                 return;
             *reinterpret_cast<volatile uint8_t*>(prim + 0x69) = v;
             *reinterpret_cast<volatile uint8_t*>(prim + 0x6A) = v;
         }
+        // What the client wanted this frame, before SetVisible writes it shut.
+        // 1 shown, 0 hidden, -1 the slot, object, or prim is missing.
+        auto FullLogShown(uintptr_t pp) -> int
+        {
+            if (pp == 0)
+                return -1;
+            const uintptr_t obj = ReadU32(pp);
+            if (obj == 0)
+                return -1;
+            const uintptr_t prim = ReadU32(obj + 0x08);
+            if (prim == 0)
+                return -1;
+            const uint8_t frame = host::SafeRead<uint8_t>(prim + 0x69, 0xFFu);
+            const uint8_t gauge = host::SafeRead<uint8_t>(prim + 0x6A, 0xFFu);
+            return (frame == 1 || gauge == 1) ? 1 : 0;
+        }
+        // Frame byte (+0x69) and gauge byte (+0x6A) are not the same switch. The client clears
+        // the frame byte on a bite and draws the fatigue gauge only while the other byte is shown.
+        void SetVisiblePair(uintptr_t pp, uint8_t frame, uint8_t gauge)
+        {
+            if (pp == 0)
+                return;
+            const uintptr_t obj = ReadU32(pp);
+            if (obj == 0)
+                return;
+            const uintptr_t prim = ReadU32(obj + 0x08);
+            if (prim == 0)
+                return;
+            if (host::SafeRead<uint8_t>(prim + 0x69, 0xFFu) == frame && host::SafeRead<uint8_t>(prim + 0x6A, 0xFFu) == gauge)
+                return;
+            if (!Writable(prim + 0x69, 2))
+                return;
+            *reinterpret_cast<volatile uint8_t*>(prim + 0x69) = frame;
+            *reinterpret_cast<volatile uint8_t*>(prim + 0x6A) = gauge;
+        }
+        // Party object +0x40 selects the fatigue callback instead of HP/MP. The draw hook left it
+        // set, so the plate kept drawing that callback at 0 after unload. Clear it outside a fight.
+        auto FishModeSet(uintptr_t slot) -> bool
+        {
+            const uintptr_t obj = ReadU32(slot);
+            return obj >= 0x10000 && host::SafeRead<uint8_t>(obj + 0x40, 0) == 1;
+        }
+        void ClearStuckFishMode(uintptr_t slot)
+        {
+            const uintptr_t obj = ReadU32(slot);
+            if (obj < 0x10000 || host::SafeRead<uint8_t>(obj + 0x40, 0) != 1)
+                return;
+            __try
+            {
+                *reinterpret_cast<volatile uint8_t*>(obj + 0x40) = 0;
+                g_fish.repaired = 1;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
         // Slot address of the client's "menu    <name>" window (0 if not found or not unique).
-        auto MenuSlot(uintptr_t base, uintptr_t size, const char* name) -> uintptr_t
+        auto MenuSlot(const char* name) -> uintptr_t
         {
             char id[17]{};
             ::sprintf_s(id, "menu    %-8.8s", name);
@@ -78,10 +270,8 @@ namespace farplaneui
                 ::sprintf_s(hex, "%02X", i < 16 ? static_cast<unsigned>(static_cast<uint8_t>(id[i])) : 0u);
                 pattern += hex;
             }
-            const uintptr_t at = Ashita::Memory::FindPattern(base, size, pattern.c_str(), 0, 0);
-            if (at == 0 || Ashita::Memory::FindPattern(base, size, pattern.c_str(), 0, 1) != 0)
-                return 0;
-            return ReadU32(at + 0x20);
+            const uintptr_t at = gamecode::FindOnce(pattern);
+            return at != 0 ? ReadU32(at + 0x20) : 0;
         }
         // One byte of game code (only when it differs, so this is cheap every frame).
         void PatchByte(uintptr_t at, uint8_t v)
@@ -100,57 +290,85 @@ namespace farplaneui
             if (pp == 0)
                 return;
             const uintptr_t obj = ReadU32(pp);
-            if (obj == 0 || !Writable(obj + 0x34, 4))
+            if (obj == 0 || host::SafeRead<uint32_t>(obj + 0x34, 0u) == 0)
+                return;
+            if (!Writable(obj + 0x34, 4))
                 return;
             *reinterpret_cast<volatile uint32_t*>(obj + 0x34) = 0;
         }
     } // namespace
 
+    void NativeUiModule::PinChatBeforeDraw(const bool allowHide)
+    {
+        chatAllowHide_ = allowHide; // Apply (Frame) uses the host's last answer
+        if (!chatFound_)
+            return;
+        if (!chatPinNew_)
+        {
+            // Old pin (0.11.9): the game's show routine is left as it is, and only Apply clears the timer.
+            // The new pin made the log flash open on each new line (user, 2026-11-07).
+            PatchByte(chatShow1_, 1);
+            PatchByte(chatShow2_, 1);
+            return;
+        }
+        const bool hide = allowHide && enabled_ && hideChat_ != nullptr && *hideChat_;
+        bool inputOpen = false;
+        if (core_ != nullptr && core_->GetChatManager() != nullptr)
+            inputOpen = core_->GetChatManager()->IsInputOpen() != 0;
+        // 1 while the player is using the native input, so Ctrl+R can still open the tell bar.
+        // 0 while that input is closed, so the show routine cannot flash the log on Escape.
+        PatchByte(chatShow1_, (!hide || inputOpen) ? 1 : 0);
+        PatchByte(chatShow2_, (!hide || inputOpen) ? 1 : 0);
+        if (!hide)
+            return;
+        PinChatClosed(ReadU32(chatWin1_));
+        PinChatClosed(ReadU32(chatWin2_));
+    }
+
     void NativeUiModule::Scan(Context& ctx)
     {
         scanned_         = true;
-        const HMODULE m  = ::GetModuleHandleA("FFXiMain.dll");
-        if (m == nullptr)
+        const gamecode::Image game = gamecode::Game();
+        if (!game)
         {
             ctx.Print("Native UI: FFXiMain.dll not found; party/target frames will stay visible.");
             return;
         }
-        const auto base = reinterpret_cast<uintptr_t>(m);
-        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-        const auto* nt  = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + static_cast<uintptr_t>(dos->e_lfanew));
-        const uintptr_t size = nt->OptionalHeader.SizeOfImage;
-        const uintptr_t sc = Ashita::Memory::FindPattern(base, size, "A1????????C64059018B0D????????C6415901C20800", 0, 0);
+        const uintptr_t sc = gamecode::Find("A1????????C64059018B0D????????C6415901C20800");
         if (sc != 0)
         {
             chatWin1_  = sc + 0x01;
             chatWin2_  = sc + 0x0B;
+            chatShow1_ = sc + 8;  // the 1 in mov byte [eax+0x59], 1
+            chatShow2_ = sc + 18; // the 1 in mov byte [ecx+0x59], 1
             chatFound_ = true;
         }
         else
             ctx.Print("Native UI: chat window signature not found (client version?); native chat log frame stays visible.");
         {
-            const char* sig    = "33C0668B81????????483DE3000000";
-            const uintptr_t at = Ashita::Memory::FindPattern(base, size, sig, 0, 0);
-            if (at != 0 && Ashita::Memory::FindPattern(base, size, sig, 0, 1) == 0)
+            const uintptr_t at = gamecode::FindOnce("33C0668B81????????483DE3000000");
+            if (at != 0)
             {
-                const uint8_t b = Ashita::Memory::SafeRead<uint8_t>(at + 0x24, 0xFF);
+                const uint8_t b = host::SafeRead<uint8_t>(at + 0x24, 0xFF);
                 if (b == 0 || b == 1) // anything else: not the byte we expect, leave the code alone
                     compassByte_ = at + 0x24;
             }
         }
-        // Game UI manager (live window list), as in mod_cmdmenu.cpp: imm32 at +3.
-        if (const uintptr_t mgr = Ashita::Memory::FindPattern(base, size, "32DBB9????????E8????????85C08944240C74??8D44240CB9????????50E8????????8BF0", 0, 0);
-            mgr != 0)
-            manager_ = ReadU32(mgr + 3);
-        const uintptr_t s1 = Ashita::Memory::FindPattern(base, size, "66C78182000000????C7818C000000????????C781900000", 0, 0);
-        const uintptr_t s2 = Ashita::Memory::FindPattern(base, size, "A1????????8B0D????????89442424A1????????33DB89", 0, 0);
-        compass_   = MenuSlot(base, size, "compass");
-        buffs_     = MenuSlot(base, size, "buff");
-        castbar_   = MenuSlot(base, size, "casttime");
-        targetWin_ = MenuSlot(base, size, "targetwi");
+        manager_ = gamecode::WindowManager();
+        const uintptr_t s1 = gamecode::Find("66C78182000000????C7818C000000????????C781900000");
+        const uintptr_t s2 = gamecode::Find("A1????????8B0D????????89442424A1????????33DB89");
+        compass_   = MenuSlot("compass");
+        buffs_     = MenuSlot("buff");
+        castbar_   = MenuSlot("casttime");
+        targetWin_ = MenuSlot("targetwi");
+        gauge_     = MenuSlot("gaugewin");
+        fullLog_   = MenuSlot("fulllog");
+        netstat_   = MenuSlot("netstat");
+        title_     = MenuSlot("titlewin");
+        help_      = MenuSlot("helpwind");
         if (s1 == 0 || s2 == 0)
         {
-            ctx.Print("Native UI: party/target frame signatures not found (client version?); native frames stay visible.");
+            ctx.Print("Native UI: signatures for the game's party list / game target bar not found (client version?); they stay visible.");
             return;
         }
         party0_ = ReadU32(s1 + 0x19);
@@ -158,64 +376,96 @@ namespace farplaneui
         party1_ = ReadU32(s2 + 0x01);
         party2_ = ReadU32(s2 + 0x07);
         found_  = true;
+        (void)FishArm(game.base, game.size);
     }
 
     void NativeUiModule::Apply(bool restoreAll)
     {
         // win slots are re-read every frame (FancyChat does the same: the objects are recreated).
-        if (!restoreAll && chatFound_ && hideChat_ != nullptr && *hideChat_)
+        // Present is after this frame's UI draw. BeginScene pins the same timer beforehand.
+        if (!restoreAll)
         {
-            PinChatClosed(ReadU32(chatWin1_));
-            PinChatClosed(ReadU32(chatWin2_));
+            if (chatPinNew_)
+                PinChatBeforeDraw(chatAllowHide_);
+            else if (chatFound_ && chatAllowHide_ && enabled_ && hideChat_ != nullptr && *hideChat_)
+            {
+                PinChatClosed(ReadU32(chatWin1_));
+                PinChatClosed(ReadU32(chatWin2_));
+            }
         }
         const bool showCompass = restoreAll || !hideCompass_;
-        // Doors, counters and other fixed objects get no FarplaneUI ring / target info, so the game's own
-        // target frame and cursor stay for them (unless "Show on objects" is on in Target).
-        // Also with no target and during an event (status 4: a door's dialog, cutscenes): the game reports no target
-        // (or another one) while its menu is up, and hiding then took the door's triangle away a second in. With
-        // nothing targeted the game draws no frame anyway, so only FarplaneUI's own targets hide the game's.
-        const bool showTarget  = restoreAll || !hideTarget_ || targetIsObject_ || noTarget_ || status_ == 4;
         SetVisible(compass_, showCompass ? 1 : 0);
         PatchByte(compassByte_, showCompass ? 1 : 0);
         SetVisible(buffs_, (restoreAll || !hideBuffs_) ? 1 : 0);
         SetVisible(castbar_, (restoreAll || !hideCastBar_) ? 1 : 0);
-        SetVisible(targetWin_, showTarget ? 1 : 0);
+        SetVisible(gauge_, (restoreAll || !hideGauge_) ? 1 : 0);
+        // Present is after the client's UI draw, which is when it puts these bytes back.
+        // Read them first. While it wants the log open it rewrites 1 every frame.
+        {
+            const int fullShown = FullLogShown(fullLog_);
+            if (fullShown >= 0)
+                mod::gameLog.known = true;
+            if (restoreAll || !enabled_ || !hideFullLog_)
+                mod::gameLog.open = false;
+            else if (fullShown >= 0)
+                mod::gameLog.open = fullShown == 1;
+        }
+        SetVisible(fullLog_, (restoreAll || !hideFullLog_) ? 1 : 0);
+        SetVisible(netstat_, (restoreAll || nativeui::StripShown(hideNetstat_, network_)) ? 1 : 0);
+        SetVisible(title_, (restoreAll || nativeui::StripShown(hideTitle_, menuHelp_)) ? 1 : 0);
+        SetVisible(help_, (restoreAll || nativeui::StripShown(hideHelp_, menuHelp_)) ? 1 : 0);
         ApplyLive(restoreAll);
+        ApplyInput(restoreAll);
         if (!found_)
             return;
-        // The fish's fatigue gauge shares the party list's UI object (tested in game: only the party hide
-        // blocks it), so the party hide is lifted while a fish is on the line (status 57).
-        const uint8_t party = (restoreAll || !hideParty_ || fishing_) ? 1 : 0;
-        const uint8_t tgt   = showTarget ? 1 : 0;
-        SetVisible(party0_, party);
-        SetVisible(party1_, party);
-        SetVisible(party2_, party);
-        SetVisible(target_, tgt);
+        // Do not write object +0x40. The client sets it for the fatigue callback and clears it
+        // when the fight ends. A leftover 1 draws HP and MP as 0.
+        FishSet(ReadU32(party0_), ReadU32(party1_), ReadU32(party2_), ReadU32(gauge_), false);
+        // The client can set +0x40 a little before the fishing status shows, and hold it through the catch
+        // animation, so only clear it once it has stayed set outside fishing for a few seconds.
+        if (restoreAll)
+            ClearStuckFishMode(party0_);
+        else if (fishing_ || !FishModeSet(party0_))
+            fishStuckSince_ = 0;
+        else if (fishStuckSince_ == 0)
+            fishStuckSince_ = ::GetTickCount64();
+        else if (::GetTickCount64() - fishStuckSince_ >= 3000)
+        {
+            ClearStuckFishMode(party0_);
+            fishStuckSince_ = 0;
+        }
+        const auto party = nativeui::PartyShown(!restoreAll && hideParty_, fishing_, fishBar_);
+        if (party.list)
+        {
+            SetVisible(party0_, 1);
+            SetVisible(party1_, 1);
+            SetVisible(party2_, 1);
+        }
+        else if (party.gauge)
+        {
+            // Frame byte off, gauge byte on. Alliance lists stay hidden.
+            SetVisiblePair(party0_, 0, 1);
+            SetVisible(party1_, 0);
+            SetVisible(party2_, 0);
+        }
+        else
+        {
+            SetVisible(party0_, 0);
+            SetVisible(party1_, 0);
+            SetVisible(party2_, 0);
+        }
     }
 
     namespace
     {
-        // Live window list: node next +0, window +0x10, skip if byte +0x14; window header *(+4) with
-        // "menu    <name8>" at +0x46, owner *(+0xC) pointing back at the window at +8; rect int16 at +0x42.
         template <typename F>
-        void ForEachWindow(uintptr_t manager, F&& fn)
+        void ForEachWindow(F&& fn)
         {
-            if (manager == 0)
-                return;
-            uintptr_t node = ReadU32(manager);
-            for (int guard = 0; node != 0 && guard < 512; ++guard, node = ReadU32(node))
-            {
-                if (Ashita::Memory::SafeRead<uint8_t>(node + 0x14, 1) != 0)
-                    continue;
-                const uintptr_t win = ReadU32(node + 0x10);
-                const uintptr_t hdr = ReadU32(win + 4), own = ReadU32(win + 0xC);
-                if (win == 0 || hdr == 0 || own == 0 || ReadU32(own + 8) != win)
-                    continue;
-                char name[17]{};
-                for (int i = 0; i < 16; ++i)
-                    name[i] = static_cast<char>(Ashita::Memory::SafeRead<uint8_t>(hdr + 0x46 + static_cast<uintptr_t>(i), 0));
-                fn(win, own, name);
-            }
+            gamecode::ForEachWindow([&](const gamecode::Window& w) {
+                const auto text  = w.Name();
+                const char* name = text.data();
+                fn(w.at, w.owner, name);
+            });
         }
     } // namespace
 
@@ -225,10 +475,12 @@ namespace farplaneui
     {
         if (hideWins_.empty())
             return;
-        ForEachWindow(manager_, [&](uintptr_t win, uintptr_t, const char* name) {
+        ForEachWindow([&](uintptr_t win, uintptr_t, const char* name) {
             std::string n(name + 8, 8);
             while (!n.empty() && n.back() == ' ')
                 n.pop_back();
+            if (TargetBox::Is(n.c_str()))
+                return; // it draws the target cursor (targetbox.hpp)
             for (const auto& h : hideWins_)
                 if (_stricmp(n.c_str(), h.c_str()) == 0 && Writable(win + 0x69, 2))
                 {
@@ -245,22 +497,116 @@ namespace farplaneui
             return;
         }
         int n = 0;
-        ForEachWindow(manager_, [&](uintptr_t win, uintptr_t, const char* name) {
+        ForEachWindow([&](uintptr_t win, uintptr_t, const char* name) {
             char b[160]{};
-            ::sprintf_s(b, "  \"%.16s\"  rect %d,%d - %d,%d  shown %u/%u", name, Ashita::Memory::SafeRead<int16_t>(win + 0x42, 0),
-                Ashita::Memory::SafeRead<int16_t>(win + 0x44, 0), Ashita::Memory::SafeRead<int16_t>(win + 0x46, 0),
-                Ashita::Memory::SafeRead<int16_t>(win + 0x48, 0), Ashita::Memory::SafeRead<uint8_t>(win + 0x69, 0),
-                Ashita::Memory::SafeRead<uint8_t>(win + 0x6A, 0));
+            ::sprintf_s(b, "  \"%.16s\"  rect %d,%d - %d,%d  shown %u/%u  at %d,%d", name, host::SafeRead<int16_t>(win + 0x42, 0),
+                host::SafeRead<int16_t>(win + 0x44, 0), host::SafeRead<int16_t>(win + 0x46, 0),
+                host::SafeRead<int16_t>(win + 0x48, 0), host::SafeRead<uint8_t>(win + 0x69, 0),
+                host::SafeRead<uint8_t>(win + 0x6A, 0), host::SafeRead<int16_t>(win + 0x52, 0), host::SafeRead<int16_t>(win + 0x54, 0));
             ctx.Print(b);
             ++n;
         });
         ctx.Print("Native UI: " + std::to_string(n) + " open game windows. Hide one with /fpui native hidewin <name> (e.g. weather).");
     }
 
+    namespace
+    {
+        // "menu    inline  " -> "inline".
+        auto ShortName(const char* name) -> std::string
+        {
+            std::string n(name + 8, 8);
+            while (!n.empty() && (n.back() == ' ' || n.back() == '\0'))
+                n.pop_back();
+            return n;
+        }
+    } // namespace
+
+    // The game's chat input bar, hidden while FarplaneUI's chat line is usable (mod::chatLine), so typing has one
+    // place on screen. Same visibility bytes as the other live windows. When our line stops being usable (chat
+    // window hidden, input off, logged out) the bar is given back once, so the game always has an input.
+    void NativeUiModule::ApplyInput(bool restore)
+    {
+        if (inputWins_.empty())
+            return;
+        const bool hide = !restore && enabled_ && hideInput_ && mod::chatLine.usable;
+        if (!hide && !inputHidden_)
+            return;
+        ForEachWindow([&](uintptr_t win, uintptr_t, const char* name) {
+            const std::string n = ShortName(name);
+            if (TargetBox::Is(n.c_str()))
+                return; // it draws the target cursor (targetbox.hpp)
+            for (const auto& h : inputWins_)
+                if (_stricmp(n.c_str(), h.c_str()) == 0 && Writable(win + 0x69, 2))
+                {
+                    *reinterpret_cast<volatile uint8_t*>(win + 0x69) = hide ? 0 : 1;
+                    *reinterpret_cast<volatile uint8_t*>(win + 0x6A) = hide ? 0 : 1;
+                }
+        });
+        inputHidden_ = hide;
+    }
+
+    // /fpui native inputwatch: reads only. Each frame, the live window names; a change is printed with whether
+    // the game's input is open, so opening it (however it opens) names its window.
+    void NativeUiModule::Watch(Context& ctx)
+    {
+        if (watchUntil_ == 0)
+            return;
+        const uint64_t now = ::GetTickCount64();
+        if (now > watchUntil_)
+        {
+            watchUntil_ = 0;
+            watchPrev_.clear();
+            ctx.Print("Native UI: input watch ended.");
+            return;
+        }
+        std::vector<std::string> cur;
+        ForEachWindow([&](uintptr_t, uintptr_t, const char* name) { cur.push_back(ShortName(name)); });
+        std::sort(cur.begin(), cur.end());
+        cur.erase(std::unique(cur.begin(), cur.end()), cur.end());
+        auto* cm = ctx.core != nullptr ? ctx.core->GetChatManager() : nullptr;
+        const bool open = cm != nullptr && cm->IsInputOpen() != 0;
+        const bool first = watchChangedAt_ == 0; // the first frame after inputwatch: list what is open now
+        if (first || cur != watchPrev_ || open != watchInputWas_)
+            watchChangedAt_ = now;
+        watchPrev_     = cur;
+        watchInputWas_ = open;
+        // Print once things have held still for 300 ms, against what was last printed: a window that flickers
+        // (the macro palette while Ctrl is held) nets out to one line, or none.
+        if (!first && now - watchChangedAt_ < 300)
+            return;
+        if (!first && cur == watchPrinted_ && open == watchPrintedOpen_)
+            return;
+        std::string appeared, gone;
+        for (const auto& n : cur)
+            if (!std::binary_search(watchPrinted_.begin(), watchPrinted_.end(), n))
+                appeared += (appeared.empty() ? "" : ", ") + n;
+        for (const auto& n : watchPrinted_)
+            if (!std::binary_search(cur.begin(), cur.end(), n))
+                gone += (gone.empty() ? "" : ", ") + n;
+        std::string line = std::string("Input watch: game input ") + (open ? "OPEN" : "closed");
+        if (first)
+            line += " | open now: " + (appeared.empty() ? std::string("nothing") : appeared);
+        else
+        {
+            if (!appeared.empty())
+                line += " | appeared: " + appeared;
+            if (!gone.empty())
+                line += " | gone: " + gone;
+        }
+        ctx.Print(line);
+        if (open && !watchPrintedOpen_ && !appeared.empty() && !first)
+            ctx.Print("Input watch: if that is the input bar, hide it with /fpui native inputwin <name>.");
+        watchPrinted_     = cur;
+        watchPrintedOpen_ = open;
+    }
+
     void NativeUiModule::Frame(Context& ctx)
     {
+        if (ctx.core == nullptr)
+            return;
         if (!scanned_)
             Scan(ctx);
+        Watch(ctx);
         // Fishing statuses: 38-43 (fish on the line, caught, rod / line break, monster, stop) and 50-62
         // (casting and the newer fishing animations).
         {
@@ -276,25 +622,26 @@ namespace farplaneui
             const uint32_t ti = tgt != nullptr ? tgt->GetTargetIndex(tgt->GetIsSubTargetActive() != 0 ? 1u : 0u) : 0;
             noTarget_       = ti == 0;
             targetIsObject_ = ti != 0 && ent != nullptr && ent->GetRawEntity(ti) != nullptr && !mod::ShowObjects() && mod::IsObject(ent, ti);
+            targetBoxShown_ = TargetBox{hideTarget_, ctx.targetBarOn, targetIsObject_, noTarget_, st == 4}.Shown();
+            ctx.targetBoxSlot  = targetWin_;
+            ctx.targetBoxShown = !enabled_ || targetBoxShown_;
+            fishBar_  = std::exchange(ctx.fishBarOn, false); // set again each frame while the bar's module runs
+            menuHelp_ = std::exchange(ctx.menuHelpOn, false);
+            network_  = std::exchange(ctx.networkOn, false);
             // /fpui native targetlog: one line per change of what decides the game's target frame / cursor.
-            if (!targetLog_.empty() && tgt != nullptr && ent != nullptr)
+            if (targetLog_.On() && tgt != nullptr && ent != nullptr)
             {
                 const uint32_t t0 = tgt->GetTargetIndex(0), t1 = tgt->GetTargetIndex(1);
                 const bool raw    = ti != 0 && ti < 2304 && ent->GetRawEntity(ti) != nullptr;
                 char b[320]{};
-                ::sprintf_s(b, "slot0 %u slot1 %u sub %d -> idx %u \"%s\" type %u spawn 0x%X render 0x%X | object %d status %u -> game target frame %s", t0, t1,
+                ::sprintf_s(b, "slot0 %u slot1 %u sub %d -> idx %u \"%s\" type %u spawn 0x%X render 0x%X | object %d status %u -> game target bar %s", t0, t1,
                     tgt->GetIsSubTargetActive() != 0 ? 1 : 0, ti, raw && ent->GetName(ti) != nullptr ? ent->GetName(ti) : "", raw ? static_cast<unsigned>(ent->GetType(ti)) : 0u,
                     raw ? static_cast<unsigned>(ent->GetSpawnFlags(ti)) : 0u, raw ? static_cast<unsigned>(ent->GetRenderFlags0(ti)) : 0u, targetIsObject_ ? 1 : 0, st,
-                    (!hideTarget_ || targetIsObject_ || ti == 0 || st == 4) ? "SHOWN" : "hidden");
+                    targetBoxShown_ ? "box shown" : "box hidden, cursor left up");
                 if (lastTargetLine_ != b)
                 {
                     lastTargetLine_ = b;
-                    FILE* f = nullptr;
-                    if (::fopen_s(&f, targetLog_.c_str(), "ab") == 0 && f != nullptr)
-                    {
-                        ::fprintf(f, "%llu  %s\r\n", static_cast<unsigned long long>(::GetTickCount64()), b);
-                        ::fclose(f);
-                    }
+                    targetLog_.Write(::GetTickCount64(), b);
                 }
             }
         }
@@ -313,6 +660,17 @@ namespace farplaneui
         Apply(false);
         // Clock: the game's own command, sent only when the wanted state changes (and once logged in).
         core_ = ctx.core;
+        if (core_ != nullptr && hideParty_)
+            if (const char* line = FishObserve(fishing_))
+                FishNote(line);
+        if (g_fish.repaired != 0)
+        {
+            g_fish.repaired = 0;
+            if (!fishRepairTold_) // once per session; every repair still goes to the log below
+                ctx.Print("Native UI: player bars were stuck at 0 after a fish fight. That is cleared.");
+            fishRepairTold_ = true;
+            FishNote("fish: cleared stuck gauge mode, player bars draw again");
+        }
         auto* party = ctx.core->GetMemoryManager() != nullptr ? ctx.core->GetMemoryManager()->GetParty() : nullptr;
         if (party != nullptr && party->GetMemberName(0) != nullptr && party->GetMemberName(0)[0] != '\0' && clockHidden_ != hideClock_)
             SetClock(hideClock_);
@@ -325,37 +683,58 @@ namespace farplaneui
     }
     void NativeUiModule::Release(void)
     {
+        FishSet(0, 0, 0, 0, false);
+        PatchByte(chatShow1_, 1);
+        PatchByte(chatShow2_, 1);
         Apply(true);
+        chatFound_ = false; // BeginScene must not keep collapsing the log after it is given back
+        scanned_   = false; // so /fpui faults reset finds the chat window again
+        FishDisarm();
         if (clockHidden_)
             SetClock(false);
     }
 
-    void NativeUiModule::Load(IConfigurationManager* cfg, const char* alias)
+    void NativeUiModule::Load(host::Config* cfg, const char* alias)
     {
-        hideParty_   = cfg->GetBool(alias, "native", "hideParty", hideParty_);
-        hideTarget_  = cfg->GetBool(alias, "native", "hideTargetFrame", true); // target frame + "Target" window (FarplaneUI has its own)
-        hideCompass_ = cfg->GetBool(alias, "native", "hideCompass", hideCompass_);
-        hideClock_   = cfg->GetBool(alias, "native", "hideClock", hideClock_);
-        hideBuffs_   = cfg->GetBool(alias, "native", "hideBuffs", hideBuffs_);
-        hideCastBar_ = cfg->GetBool(alias, "native", "hideCastBar", hideCastBar_);
-        hideWins_.clear();
-        const char* list = cfg->GetString(alias, "native", "hideWindows");
-        std::string cur;
-        for (const char* p = list != nullptr ? list : ""; ; ++p)
+        hideParty_    = cfg->GetBool(alias, "native", "hideParty", hideParty_);
+        hideTarget_   = cfg->GetBool(alias, "native", "hideTargetFrame", true); // target box only; the overhead cursor stays
+        hideCompass_  = cfg->GetBool(alias, "native", "hideCompass", hideCompass_);
+        hideClock_    = cfg->GetBool(alias, "native", "hideClock", hideClock_);
+        hideBuffs_    = cfg->GetBool(alias, "native", "hideBuffs", hideBuffs_);
+        hideCastBar_  = cfg->GetBool(alias, "native", "hideCastBar", hideCastBar_);
+        hideGauge_    = cfg->GetBool(alias, "native", "hideGauge", hideGauge_);
+        hideFullLog_  = cfg->GetBool(alias, "native", "hideExpandedLog", hideFullLog_);
+        const int hideSet = cfg->GetInt32(alias, "native", "hideSet", 0); // before it, a saved 0 was only the default
+        if (hideSet >= 2)
         {
-            if (*p == ',' || *p == '\0')
-            {
-                if (!cur.empty())
-                    hideWins_.push_back(cur);
-                cur.clear();
-                if (*p == '\0')
-                    break;
-            }
-            else if (*p != ' ')
-                cur += *p;
+            hideTitle_ = cfg->GetBool(alias, "native", "hideTitle", hideTitle_);
+            hideHelp_  = cfg->GetBool(alias, "native", "hideHelp", hideHelp_);
         }
+        if (hideSet >= 3)
+            hideNetstat_ = cfg->GetBool(alias, "native", "hideNetstat", hideNetstat_);
+        hideInput_    = cfg->GetBool(alias, "native", "hideInput", hideInput_);
+        auto readList = [&](const char* key, std::vector<std::string>& out) {
+            out.clear();
+            const char* list = cfg->GetString(alias, "native", key);
+            std::string cur;
+            for (const char* p = list != nullptr ? list : ""; ; ++p)
+            {
+                if (*p == ',' || *p == '\0')
+                {
+                    if (!cur.empty())
+                        out.push_back(cur);
+                    cur.clear();
+                    if (*p == '\0')
+                        break;
+                }
+                else if (*p != ' ')
+                    cur += *p;
+            }
+        };
+        readList("hideWindows", hideWins_);
+        readList("inputWindows", inputWins_);
     }
-    void NativeUiModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void NativeUiModule::Save(host::Config* cfg, const char* alias) const
     {
         ui::SetB(cfg, alias, "native", "hideParty", hideParty_);
         ui::SetB(cfg, alias, "native", "hideTargetFrame", hideTarget_);
@@ -363,21 +742,52 @@ namespace farplaneui
         ui::SetB(cfg, alias, "native", "hideClock", hideClock_);
         ui::SetB(cfg, alias, "native", "hideBuffs", hideBuffs_);
         ui::SetB(cfg, alias, "native", "hideCastBar", hideCastBar_);
-        std::string list;
-        for (const auto& h : hideWins_)
-            list += (list.empty() ? "" : ",") + h;
-        cfg->SetValue(alias, "native", "hideWindows", list.c_str());
+        ui::SetB(cfg, alias, "native", "hideGauge", hideGauge_);
+        ui::SetB(cfg, alias, "native", "hideExpandedLog", hideFullLog_);
+        ui::SetB(cfg, alias, "native", "hideNetstat", hideNetstat_);
+        ui::SetB(cfg, alias, "native", "hideTitle", hideTitle_);
+        ui::SetB(cfg, alias, "native", "hideHelp", hideHelp_);
+        ui::SetI(cfg, alias, "native", "hideSet", nativeui::kHideSet);
+        ui::SetB(cfg, alias, "native", "hideInput", hideInput_);
+        auto join = [](const std::vector<std::string>& v) {
+            std::string list;
+            for (const auto& h : v)
+                list += (list.empty() ? "" : ",") + h;
+            return list;
+        };
+        cfg->SetValue(alias, "native", "hideWindows", join(hideWins_).c_str());
+        cfg->SetValue(alias, "native", "inputWindows", join(inputWins_).c_str());
+    }
+
+    // The fish log is always on and kept across sessions: opened (never emptied) at its first event, tried again at the
+    // next event if that failed.
+    void NativeUiModule::FishNote(const char* line)
+    {
+        if (core_ == nullptr)
+            return;
+        if (!fishLog_.On())
+            fishLog_.StartAt(tracelog::LogPath(core_->GetInstallPath(), "farplaneui_native.log"), true);
+        fishLog_.Write(::GetTickCount64(), line);
     }
 
     auto NativeUiModule::Command(Context& ctx, const std::vector<std::string>& args) -> bool
     {
         const std::string what = args.empty() ? std::string() : ui::Lower(args[0]);
         const std::string v    = args.size() > 1 ? ui::Lower(args[1]) : std::string();
-        auto set = [&](bool& flag) { flag = (v == "on") ? true : (v == "off") ? false : !flag; };
+        auto set = [&](bool& flag) { flag = ui::OnOff(v, flag); };
         if (what == "all")
         {
-            enabled_ = v == "on" ? true : v == "off" ? false : !enabled_;
+            enabled_ = ui::OnOff(v, enabled_);
             ctx.Print(std::string("Native UI: hiding ") + (enabled_ ? "on." : "off - the game's own UI is left alone."));
+            return true;
+        }
+        if (what == "chatpin")
+        {
+            // Test switch: how the game's chat log is kept shut. Not saved; each load starts on "old".
+            if (v == "new" || v == "old")
+                chatPinNew_ = v == "new";
+            ctx.Print(std::string("Native UI: chat log pin ") + (chatPinNew_ ? "new (show bytes patched, closed before each frame)." : "old (timer cleared once per frame, as in 0.11.9).") +
+                      " /fpui native chatpin old|new to switch.");
             return true;
         }
         if (what == "party")
@@ -394,22 +804,70 @@ namespace farplaneui
             set(hideBuffs_);
         else if (what == "castbar")
             set(hideCastBar_);
+        else if (what == "gauge")
+            set(hideGauge_);
+        else if (what == "fulllog" || what == "log")
+            set(hideFullLog_);
+        else if (what == "netstat")
+            set(hideNetstat_);
+        else if (what == "title")
+            set(hideTitle_);
+        else if (what == "help")
+            set(hideHelp_);
         else if (what == "targetlog")
         {
-            if (targetLog_.empty())
-            {
-                const std::string dir = std::string(ctx.core->GetInstallPath()) + "\\logs";
-                ::CreateDirectoryA(dir.c_str(), nullptr);
-                targetLog_ = dir + "\\farplaneui_target.log";
-                ::DeleteFileA(targetLog_.c_str());
+            const bool want = ui::OnOff(v, targetLog_.On());
+            if (want && !targetLog_.On())
                 lastTargetLine_.clear();
-                ctx.Print("Native UI: logging the target to " + targetLog_ + ". /fpui native targetlog again to stop.");
+            ctx.Print(tracelog::Switch(targetLog_, want, tracelog::LogPath(ctx.core->GetInstallPath(), "farplaneui_target.log"),
+                "Native UI target log", "What decides the game's target frame and cursor. /fpui native targetlog again to stop."));
+            return true;
+        }
+        else if (what == "inputwatch")
+        {
+            if (watchUntil_ != 0 && v != "on")
+            {
+                watchUntil_ = 0;
+                watchPrev_.clear();
+                ctx.Print("Native UI: input watch off.");
             }
             else
             {
-                ctx.Print("Native UI: target log off. Log: " + targetLog_);
-                targetLog_.clear();
+                watchUntil_    = ::GetTickCount64() + 120000;
+                watchPrev_.clear();
+                watchPrinted_.clear();
+                watchPrintedOpen_ = false;
+                watchChangedAt_   = 0;
+                watchInputWas_ = false;
+                ctx.Print("Native UI: input watch on for 2 minutes (reads only). The first line lists what is open now. Then open the game's own "
+                          "input bar the way it usually opens on you, and the window that appears is printed.");
             }
+            return true;
+        }
+        else if (what == "inputwin" && args.size() > 1)
+        {
+            const std::string name = ui::Lower(args[1]);
+            const bool had = std::find_if(inputWins_.begin(), inputWins_.end(), [&](const std::string& h) { return _stricmp(h.c_str(), name.c_str()) == 0; }) != inputWins_.end();
+            ApplyInput(true); // give the bar back first, then hide with the new list
+            std::erase_if(inputWins_, [&](const std::string& h) { return _stricmp(h.c_str(), name.c_str()) == 0; });
+            if (!had)
+                inputWins_.push_back(name);
+            ctx.MarkDirty();
+            std::string l;
+            for (const auto& h : inputWins_)
+                l += (l.empty() ? "" : ", ") + h;
+            ctx.Print("Native UI: game input windows hidden while the FarplaneUI chat line is on: " + (l.empty() ? std::string("none") : l) +
+                      (had ? " (" + name + " removed)." : "."));
+            return true;
+        }
+        else if (what == "input")
+        {
+            set(hideInput_);
+            if (!hideInput_)
+                ApplyInput(true);
+            ctx.MarkDirty();
+            ctx.Print(std::string("Native UI: hide the game's chat input ") + (hideInput_ ? "on" : "off") +
+                      (inputWins_.empty() ? " (no input window named yet: /fpui native inputwatch)." : "."));
             return true;
         }
         else if (what == "windows")
@@ -447,11 +905,19 @@ namespace farplaneui
                     ti != 0 && ent != nullptr ? static_cast<unsigned>(ent->GetSpawnFlags(ti)) : 0u, mm->GetParty()->GetMemberTargetIndex(0));
                 ctx.Print(b);
             }
-            ctx.Print(std::string("Native UI hidden - party: ") + (hideParty_ ? "yes" : "no") + ", target: " + (hideTarget_ ? "yes" : "no") +
+            auto yn = [](bool on) { return on ? "yes" : "no"; };
+            auto slot = [](uintptr_t p) { return p != 0 ? "found" : "missing"; };
+            ctx.Print(std::string("Native UI hidden - party: ") + yn(hideParty_) +
+                      (fishBar_ ? "" : " (its fish gauge shows while fishing: the fishing bar is off)") +
+                      ", target box: " + yn(hideTarget_) +
+                      " (overhead cursor stays), gauge: " + yn(hideGauge_) + ", expanded log: " + yn(hideFullLog_) +
                       ", chat log: " + (hideChat_ != nullptr && *hideChat_ ? "yes" : "no") + (chatFound_ ? "" : " (chat window signature not found)") +
-                      (found_ ? "" : " (frame signatures not found)") + ". Compass " + (compassByte_ != 0 ? "found" : "not found") + ", status icons " +
-                      (buffs_ != 0 ? "found" : "not found") + ", cast bar " + (castbar_ != 0 ? "found" : "not found") + ", target window " +
-                      (targetWin_ != 0 ? "found" : "not found") + ". Usage: /fpui native party|target|chat|compass|clock|buffs|castbar [on|off] | windows | hidewin|showwin <name>");
+                      (found_ ? "" : " (frame signatures not found)") + ".");
+            ctx.Print(std::string("Slots: cursor ") + slot(target_) + " (never hidden), compass " + (compassByte_ != 0 ? "found" : "missing") + ", status " + slot(buffs_) + ", cast bar " +
+                      slot(castbar_) + ", target box " + slot(targetWin_) + ", gauge " + slot(gauge_) + ", expanded log " + slot(fullLog_) +
+                      ", netstat " + slot(netstat_) + " (" + yn(hideNetstat_) + "), title " + slot(title_) + " (" + yn(hideTitle_) + "), help " +
+                      slot(help_) + " (" + yn(hideHelp_) + ").");
+            ctx.Print("Usage: /fpui native party|target|chat|compass|clock|buffs|castbar|gauge|fulllog|netstat|title|help|input [on|off] | windows | hidewin|showwin <name> | inputwatch | inputwin <name>");
             return true;
         }
         Apply(false);
@@ -459,23 +925,44 @@ namespace farplaneui
         return Command(ctx, {});
     }
 
-    void NativeUiModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void NativeUiModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         bool ch = g.Toggle("Hide party list", "Hide the game's party / alliance list.", hideParty_);
-        ch |= g.Toggle("Hide target frame", "Hide the game's target frame and \"Target\" window (FarplaneUI's target bar replaces them).", hideTarget_);
+        ch |= g.Toggle("Hide target box", "Hide the game's target box. The overhead cursor stays, including on doors. With the target bar off, the box still shows for doors and other objects.", hideTarget_);
         if (hideChat_ != nullptr)
             ch |= g.Toggle("Hide chat log", "Hide the game's chat log window (its input line stays).", *hideChat_);
         ch |= g.Toggle("Hide compass", "Hide the game's compass (FarplaneUI has its own).", hideCompass_);
         ch |= g.Toggle("Hide clock", "Hide the game's clock with /clock off (restored with /clock on).", hideClock_);
         ch |= g.Toggle("Hide status icons", "Hide the game's status icons at the upper left.", hideBuffs_);
         ch |= g.Toggle("Hide cast bar", "Hide the game's cast bar (FarplaneUI has its own).", hideCastBar_);
+        ch |= g.Toggle("Hide solo gauge", "Hide the game's solo HP / MP / TP plate in the bottom right (shown outside a party).", hideGauge_);
+        ch |= g.Toggle("Hide expanded log", "Hide the game's expanded chat log.", hideFullLog_);
+        ch |= g.Toggle("Hide network frame", "Hide the game's connection readout at the top right while Network, which shows its numbers, is on.", hideNetstat_);
+        ch |= g.Toggle("Hide menu title", "Hide the game's strip naming the open menu while Menu Help, which shows it, is on.", hideTitle_);
+        ch |= g.Toggle("Hide help bar", "Hide the game's strip explaining the chosen line while Menu Help, which shows it, is on.", hideHelp_);
+        if (g.Toggle("Hide game chat input", "Hide the game's own chat input bar while FarplaneUI's chat line is on. Anything typed into it "
+                                             "shows in the FarplaneUI chat window instead.", hideInput_))
+        {
+            if (!hideInput_)
+                ApplyInput(true);
+            ch = true;
+        }
         if (ch)
             ctx.MarkDirty();
+        {
+            std::string l;
+            for (const auto& h : inputWins_)
+                l += (l.empty() ? "" : ", ") + h;
+            g.Info("Game input window", l.empty() ? "Not named yet. Run /fpui native inputwatch, then open the game's input bar." : l.c_str());
+        }
         g.Info("Chat window", chatFound_ ? "Signature found." : "Signature NOT found - the native log can't be hidden.");
         g.Info("Frames", found_ ? "Signatures found." : "Signatures NOT found - party/target frames can't be hidden.");
-        g.Info("Compass / icons / cast bar", (std::string(compassByte_ != 0 ? "compass" : "-") + ", " + (buffs_ != 0 ? "status icons" : "-") + ", " +
-                                                  (castbar_ != 0 ? "cast bar" : "-") + ", " + (targetWin_ != 0 ? "target window" : "-") + " found").c_str());
+        auto mark = [](uintptr_t p, const char* name) { return std::string(p != 0 ? name : "-"); };
+        g.Info("Slots found", (mark(compassByte_, "compass") + ", " + mark(buffs_, "status") + ", " + mark(castbar_, "cast bar") + ", " +
+                               mark(targetWin_, "target box") + ", " + mark(gauge_, "gauge") + ", " + mark(fullLog_, "expanded log") + ", " +
+                               mark(netstat_, "netstat") + ", " + mark(title_, "title") + ", " + mark(help_, "help"))
+                                  .c_str());
         g.Info("On unload", "Everything is restored when FarplaneUI unloads.");
     }
 } // namespace farplaneui

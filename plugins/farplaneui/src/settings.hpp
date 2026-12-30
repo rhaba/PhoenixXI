@@ -1,7 +1,7 @@
 /**
  * Farplane UI - settings (same keys and defaults as the Lua addon's settings table).
  *
- * Stored with Ashita's IConfigurationManager in <Ashita>/config/farplaneui/farplaneui.ini,
+ * Stored with Ashita's host::Config in <Ashita>/config/farplaneui/farplaneui.ini,
  * section [settings].
  */
 
@@ -12,7 +12,7 @@
 #pragma once
 #endif
 
-#include "Ashita.h"
+#include "host/host.hpp"
 
 #include <string>
 
@@ -21,7 +21,6 @@ namespace farplaneui
     struct Settings
     {
         bool enabled{true};
-        std::string theme{"Farplane9"};
         int lines{10};
         int lineHeight{20};
         int padding{36};
@@ -32,6 +31,7 @@ namespace farplaneui
         std::string pyreflyStyle{"sending"}; // "sending" or "motes"
         int pyreflyCount{60};
         bool hideInCutscenes{true};
+        bool hideOnMap{true}; // hide FarplaneUI while /map or a full region map is open
         bool followFancyChat{false}; // kept for compatibility; FancyChat anchor is not ported yet
         int chatMargin{-47};
         int bottomGap{0};
@@ -47,8 +47,10 @@ namespace farplaneui
         auto Sending(void) const -> bool { return pyreflyStyle != "motes"; }
         auto UnderUi(void) const -> bool { return maskLayer != "over_ui"; }
 
-        void Load(IAshitaCore* core);
-        void Save(IAshitaCore* core) const;
+        void Load(host::Core* core);
+        // Drops Ashita's copy of the settings and reads the file again. Saves don't update that copy (cfgrecorder.hpp).
+        static auto Refresh(host::Config* cfg) -> bool;
+        void Save(host::Config* cfg) const; // values only; plugin::SaveAll queues the file write
         void Clamp(void);
     };
 

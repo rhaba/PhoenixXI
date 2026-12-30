@@ -3,6 +3,7 @@
  */
 
 #include "module.hpp"
+#include "panellayout.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -26,6 +27,8 @@ namespace farplaneui
             if (e.tex != nullptr)
                 e.tex->Release();
         }
+        under_.clear();
+        redirected_.clear();
         files_.clear();
         mem_.clear();
         device_ = nullptr;
@@ -44,6 +47,62 @@ namespace farplaneui
             e.w = info.Width;
             e.h = info.Height;
         }
+        if (w != nullptr)
+            *w = e.w;
+        if (h != nullptr)
+            *h = e.h;
+        return e.tex;
+    }
+
+    auto TextureCache::Under(const std::string& root, std::string_view sub, std::string_view name, UINT* w, UINT* h) -> IDirect3DTexture8*
+    {
+        if (!redirectTo_.empty() && sub.substr(0, redirectFrom_.size()) == redirectFrom_)
+        {
+            const Entry* e = Cached(redirected_, sub, name);
+            if (e == nullptr)
+                e = Load(redirected_, root, sub, redirectTo_ + std::string(sub.substr(redirectFrom_.size())), name);
+            if (e != nullptr && e->tex != nullptr)
+                return Out(*e, w, h);
+        }
+        const Entry* e = Cached(under_, sub, name);
+        if (e == nullptr)
+            e = Load(under_, root, sub, sub, name);
+        return e != nullptr ? Out(*e, w, h) : nullptr; // no device yet
+    }
+
+    void TextureCache::Redirect(std::string from, std::string to)
+    {
+        redirectFrom_ = std::move(from);
+        redirectTo_   = std::move(to);
+        redirected_.clear();
+    }
+
+    auto TextureCache::Cached(const FolderMap& folders, std::string_view sub, std::string_view name) -> const Entry*
+    {
+        const auto folder = folders.find(sub);
+        if (folder == folders.end())
+            return nullptr;
+        const auto it = folder->second.find(name);
+        return it != folder->second.end() ? it->second : nullptr;
+    }
+
+    // Loads root + fileSub + name + ".png" and remembers it under (sub, name). nullptr before there is a device:
+    // nothing is remembered then, so the next call tries again.
+    auto TextureCache::Load(FolderMap& folders, const std::string& root, std::string_view sub, std::string_view fileSub, std::string_view name)
+        -> const Entry*
+    {
+        if (device_ == nullptr)
+            return nullptr;
+        std::string path = root;
+        path.append(fileSub).append(name).append(".png");
+        File(path);
+        Entry* e = &files_[path];
+        folders[std::string(sub)].emplace(std::string(name), e);
+        return e;
+    }
+
+    auto TextureCache::Out(const Entry& e, UINT* w, UINT* h) -> IDirect3DTexture8*
+    {
         if (w != nullptr)
             *w = e.w;
         if (h != nullptr)
@@ -123,20 +182,20 @@ namespace farplaneui
             return ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(t)));
         }
 
-        void Tooltip(IGuiManager* gui, const char* text)
+        void Tooltip(host::Gui* gui, const char* text)
         {
             if (gui->IsItemHovered())
                 gui->SetTooltip("%s", text);
         }
 
-        void Section(IGuiManager* gui, const Palette& c, const char* label)
+        void Section(host::Gui* gui, const Palette& c, const char* label)
         {
             gui->Spacing();
             gui->TextColored(ToVec4(c.accent()), "%s", label);
             gui->Separator();
         }
 
-        void AccentLine(IGuiManager* gui, const Context& ctx, const Rgba& color)
+        void AccentLine(host::Gui* gui, const Context& ctx, const Rgba& color)
         {
             const float w = std::max(40.0f, gui->GetContentRegionAvail().x);
             if (ctx.hfade != nullptr)
@@ -151,7 +210,7 @@ namespace farplaneui
             }
         }
 
-        void Bar(IGuiManager* gui, const Palette& c, float frac, const Rgba& fill, float height, const char* overlay)
+        void Bar(host::Gui* gui, const Palette& c, float frac, const Rgba& fill, float height, const char* overlay)
         {
             gui->PushStyleColor(ImGuiCol_PlotHistogram, ToVec4(fill));
             gui->PushStyleColor(ImGuiCol_FrameBg, ToVec4(art::twilight_dark));
@@ -164,7 +223,7 @@ namespace farplaneui
             gui->PopStyleColor(4);
         }
 
-        void ImageAt(IGuiManager* gui, IDirect3DTexture8* tex, const ImVec2& pos, const ImVec2& size, const ImVec2& uv0, const ImVec2& uv1,
+        void ImageAt(host::Gui* gui, IDirect3DTexture8* tex, const ImVec2& pos, const ImVec2& size, const ImVec2& uv0, const ImVec2& uv1,
             const Rgba& tint, float alpha)
         {
             if (tex == nullptr || size.x <= 0.0f || size.y <= 0.0f)
@@ -175,7 +234,7 @@ namespace farplaneui
             gui->SetCursorScreenPos(keep);
         }
 
-        auto NineSlice(IGuiManager* gui, IDirect3DTexture8* tex, UINT tw, UINT th, const ImVec2& pos, const ImVec2& size, float srcMargin,
+        auto NineSlice(host::Gui* gui, IDirect3DTexture8* tex, UINT tw, UINT th, const ImVec2& pos, const ImVec2& size, float srcMargin,
             float dstMargin, const Rgba& tint, float alpha) -> bool
         {
             if (tex == nullptr || tw == 0 || th == 0)
@@ -198,7 +257,7 @@ namespace farplaneui
             return true;
         }
 
-        auto DockWindow(IGuiManager* gui, bool docked, const Rect& dock, const Rect& user, bool locked) -> ImGuiWindowFlags
+        auto DockWindow(host::Gui* gui, bool docked, const Rect& dock, const Rect& user, bool locked, bool autoSize) -> ImGuiWindowFlags
         {
             ImGuiWindowFlags f = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
             if (docked && dock.valid())
@@ -212,7 +271,10 @@ namespace farplaneui
                 if (user.valid())
                 {
                     gui->SetNextWindowPos(ImVec2(user.x, user.y), ImGuiCond_Appearing);
-                    gui->SetNextWindowSize(ImVec2(user.w, user.h), ImGuiCond_Appearing);
+                    // An auto-sizing panel's saved size is never updated (panellayout.hpp): applying it would show
+                    // the panel at that stale size for its first frame, every time it reappears.
+                    if (!autoSize)
+                        gui->SetNextWindowSize(ImVec2(user.w, user.h), ImGuiCond_Appearing);
                 }
                 if (locked)
                     f |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
@@ -220,39 +282,36 @@ namespace farplaneui
             return f;
         }
 
-        auto ReadBack(IGuiManager* gui, Rect& user) -> bool
+        auto ReadBack(host::Gui* gui, Rect& user, bool movable, bool resizable) -> bool
         {
             const ImVec2 p = gui->GetWindowPos();
             const ImVec2 s = gui->GetWindowSize();
-            const bool changed = std::abs(p.x - user.x) > 0.5f || std::abs(p.y - user.y) > 0.5f || std::abs(s.x - user.w) > 0.5f ||
-                                 std::abs(s.y - user.h) > 0.5f;
-            user = Rect{p.x, p.y, s.x, s.y};
-            return changed;
+            return panellayout::ReadBack(user, Rect{p.x, p.y, s.x, s.y}, movable, resizable);
         }
 
-        void SetF(IConfigurationManager* cfg, const char* alias, const char* section, const char* key, float v)
+        void SetF(host::Config* cfg, const char* alias, const char* section, const char* key, float v)
         {
             char buf[32]{};
             ::sprintf_s(buf, "%.3f", static_cast<double>(v));
             cfg->SetValue(alias, section, key, buf);
         }
-        void SetI(IConfigurationManager* cfg, const char* alias, const char* section, const char* key, int v)
+        void SetI(host::Config* cfg, const char* alias, const char* section, const char* key, int v)
         {
             char buf[32]{};
             ::sprintf_s(buf, "%d", v);
             cfg->SetValue(alias, section, key, buf);
         }
-        void SetB(IConfigurationManager* cfg, const char* alias, const char* section, const char* key, bool v)
+        void SetB(host::Config* cfg, const char* alias, const char* section, const char* key, bool v)
         {
             cfg->SetValue(alias, section, key, v ? "1" : "0");
         }
-        auto GetS(IConfigurationManager* cfg, const char* alias, const char* section, const char* key, const std::string& def) -> std::string
+        auto GetS(host::Config* cfg, const char* alias, const char* section, const char* key, const std::string& def) -> std::string
         {
             const char* v = cfg->GetString(alias, section, key);
             return (v != nullptr && v[0] != '\0') ? std::string(v) : def;
         }
 
-        void SaveRect(IConfigurationManager* cfg, const char* alias, const char* section, const char* prefix, const Rect& r)
+        void SaveRect(host::Config* cfg, const char* alias, const char* section, const char* prefix, const Rect& r)
         {
             const std::string p(prefix);
             SetF(cfg, alias, section, (p + "X").c_str(), r.x);
@@ -260,7 +319,7 @@ namespace farplaneui
             SetF(cfg, alias, section, (p + "W").c_str(), r.w);
             SetF(cfg, alias, section, (p + "H").c_str(), r.h);
         }
-        void LoadRect(IConfigurationManager* cfg, const char* alias, const char* section, const char* prefix, Rect& r)
+        void LoadRect(host::Config* cfg, const char* alias, const char* section, const char* prefix, Rect& r)
         {
             const std::string p(prefix);
             r.x = cfg->GetFloat(alias, section, (p + "X").c_str(), r.x);

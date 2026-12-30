@@ -98,7 +98,7 @@ namespace farplaneui
         g_pad     = nullptr;
     }
 
-    void PadModule::Load(IConfigurationManager* cfg, const char* alias)
+    void PadModule::Load(host::Config* cfg, const char* alias)
     {
         constexpr const char* S = "pad";
         enabled_ = cfg->GetBool(alias, S, "enabled", enabled_);
@@ -108,7 +108,7 @@ namespace farplaneui
             if (rev >= 2 || (a != pad::Confirm && a != pad::Cancel))
                 buttons_[static_cast<size_t>(a)] = std::clamp(cfg->GetInt32(alias, S, kActionKeys[a], buttons_[static_cast<size_t>(a)]), 0, 31);
     }
-    void PadModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void PadModule::Save(host::Config* cfg, const char* alias) const
     {
         constexpr const char* S = "pad";
         ui::SetB(cfg, alias, S, "enabled", enabled_);
@@ -120,20 +120,13 @@ namespace farplaneui
     // One line per event with a millisecond tick (written from Frame; the callbacks only queue).
     void PadModule::Write(const std::string& line) const
     {
-        if (logFile_.empty())
-            return;
-        FILE* f = nullptr;
-        if (::fopen_s(&f, logFile_.c_str(), "ab") == 0 && f != nullptr)
-        {
-            ::fprintf(f, "%llu  %s\r\n", static_cast<unsigned long long>(::GetTickCount64()), line.c_str());
-            ::fclose(f);
-        }
+        trace_.Write(::GetTickCount64(), line);
     }
     void PadModule::Queue(const std::string& line)
     {
         std::lock_guard<std::mutex> l(g_padLock);
         if (pending_.size() < 5000)
-            pending_.push_back(std::to_string(::GetTickCount64()) + "  " + line);
+            pending_.emplace_back(::GetTickCount64(), line);
     }
 
     auto __stdcall PadModule::DStateCallback(LPDIRECTINPUTDEVICE8A, DWORD size, LPVOID) -> HRESULT
@@ -209,16 +202,8 @@ namespace farplaneui
         // --- log
         {
             std::lock_guard<std::mutex> l(g_padLock);
-            if (!pending_.empty() && !logFile_.empty())
-            {
-                FILE* f = nullptr;
-                if (::fopen_s(&f, logFile_.c_str(), "ab") == 0 && f != nullptr)
-                {
-                    for (const auto& s : pending_)
-                        ::fprintf(f, "%s\r\n", s.c_str());
-                    ::fclose(f);
-                }
-            }
+            for (const auto& [tick, line] : pending_)
+                trace_.Write(tick, line);
             pending_.clear();
         }
         if (!log_)
@@ -241,8 +226,8 @@ namespace farplaneui
         std::array<uint32_t, 64> o{}, h{};
         for (size_t i = 0; i < o.size(); ++i)
         {
-            o[i] = obj != 0 ? Ashita::Memory::SafeRead<uint32_t>(obj + i * 4, 0u) : 0u;
-            h[i] = hdr != 0 ? Ashita::Memory::SafeRead<uint32_t>(hdr + i * 4, 0u) : 0u;
+            o[i] = obj != 0 ? host::SafeRead<uint32_t>(obj + i * 4, 0u) : 0u;
+            h[i] = hdr != 0 ? host::SafeRead<uint32_t>(hdr + i * 4, 0u) : 0u;
         }
         if (inBuff_)
             for (size_t i = 0; i < o.size(); ++i)
@@ -256,7 +241,7 @@ namespace farplaneui
         obj_ = o, hdr_ = h, inBuff_ = true;
     }
 
-    void PadModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void PadModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         bool ch = g.Toggle("Enabled", "Use a controller in FarplaneUI's menus. The touchpad (or your Open button) opens the settings; while they are open "
@@ -279,25 +264,28 @@ namespace farplaneui
         const std::string a1  = args.size() > 1 ? ui::Lower(args[1]) : std::string();
         if (sub == "log")
         {
-            const bool was = log_;
-            log_ = a1 == "on" ? true : a1 == "off" ? false : !log_;
-            if (log_ && !was)
+            const bool want = ui::OnOff(a1, trace_.On());
+            if (!want && trace_.On())
             {
-                const std::string dir = std::string(ctx.core->GetInstallPath()) + "\\logs";
-                ::CreateDirectoryA(dir.c_str(), nullptr);
-                logFile_ = dir + "\\farplaneui_pad.log";
-                ::DeleteFileA(logFile_.c_str());
-                lastMenu_ = "?";
-                Write("FarplaneUI pad log");
-            }
-            if (!log_ && was)
-            {
+                {
+                    std::lock_guard<std::mutex> l(g_padLock); // lines the callbacks queued since the last frame
+                    for (const auto& [tick, line] : pending_)
+                        trace_.Write(tick, line);
+                    pending_.clear();
+                }
                 char b[160]{};
                 ::sprintf_s(b, "DirectInput state polls %u (last size %u)", dStates_, dStateSize_);
                 Write(b);
             }
-            ctx.Print(log_ ? "pad: logging controller buttons and game menus to " + logFile_ + ". /fpui pad log off to stop."
-                           : "pad: logging off. Log: " + logFile_);
+            const bool was = trace_.On();
+            ctx.Print(tracelog::Switch(trace_, want, tracelog::LogPath(ctx.core->GetInstallPath(), "farplaneui_pad.log"), "Controller log",
+                "Controller buttons and game menus. /fpui pad log off to stop."));
+            log_ = trace_.On(); // read by the input callbacks
+            if (log_ && !was)
+            {
+                lastMenu_ = "?";
+                Write("FarplaneUI pad log");
+            }
             return true;
         }
         if (sub == "bind")

@@ -1,27 +1,22 @@
 /**
- * Farplane UI - styled bars (resources\farplaneui\bars\, see assets/bars/README in the art drop).
+ * Farplane UI - progress bars (resources\farplaneui\bars\, see assets/bars/README in the art drop).
  *
- * Shapes:
- *   Classic   the flat look: dark border, dark track, solid colour fill.
- *   Framed    frame_bar_9slice.png (3px margins) with fill_<style>.png inside. With "colour by meaning"
- *             the light fill_<style>_white.png is multiplied by the bar's own colour (HP green / amber /
- *             red, spells blue...), so meaning survives the style. hatch and stone tile (u = width / 256);
- *             hatch scrolls.
- *   Pill /    the ready-made 256x20 strips: combos\<shape>_track.png, then combos\<shape>_<style>.png
- *   Chamfer   cropped to the progress, both 3-sliced horizontally (pill 10px, chamfer 5px end caps).
- *             These carry their own colours.
- * Timers / cast bar and HP-style meters can use the style independently.
+ *   Themed    the Timers, the cast bar and the fishing bar: frame_bar_9slice.png (3px margins) with the dock theme's
+ *             light fill_<fill>_white.png inside, multiplied by the bar's own colour (spells blue, short timers red...),
+ *             so meaning survives the theme. Hatch and stone tile (u = width / 256); hatch scrolls.
+ *   Classic   every other bar (HP / MP / TP, points, ticks, enemy list, alliance): dark border, dark track, solid fill.
+ *   ComboBar  the ready-made 256x20 pill / chamfer strips, cropped to the progress, both 3-sliced horizontally.
  */
 #include "common.hpp"
+#include "../ember.hpp"
 
 #include <chrono>
+#include <cstring>
 
 namespace farplaneui::mod
 {
     namespace
     {
-        constexpr const char* kFills[]  = {"ember", "twilight", "gilded", "misty", "hatch", "stone"};
-        constexpr const char* kShapes[] = {"Classic", "Framed", "Pill", "Chamfer"};
 
         auto Seconds(void) -> double
         {
@@ -30,7 +25,7 @@ namespace farplaneui::mod
         }
 
         // Horizontal 3-slice of a strip texture over [pos, pos+size], drawn only up to `crop` pixels.
-        void Slice3(IGuiManager* gui, IDirect3DTexture8* tex, float texW, const ImVec2& pos, const ImVec2& size, float srcMargin, float crop,
+        void Slice3(host::Gui* gui, IDirect3DTexture8* tex, float texW, const ImVec2& pos, const ImVec2& size, float srcMargin, float crop,
             const Rgba& tint, float alpha)
         {
             const float m = std::min(srcMargin * size.y / 20.0f, size.x * 0.5f); // caps keep their aspect
@@ -47,40 +42,17 @@ namespace farplaneui::mod
         }
     } // namespace
 
-    auto Bars(void) -> BarStyle&
+    void DrawBar(Context& ctx, host::Gui* gui, const ImVec2& pos, const ImVec2& size, float frac, const Rgba& color, float alpha, bool themed)
     {
-        static BarStyle style;
-        return style;
-    }
-
-    void DrawBar(Context& ctx, IGuiManager* gui, const ImVec2& pos, const ImVec2& size, float frac, const Rgba& color, float alpha, bool meter)
-    {
-        const BarStyle& st = Bars();
         frac = std::clamp(frac, 0.0f, 1.0f);
-        const bool styled = st.shape != 0 && (meter ? st.meters : st.timers);
-        const std::string dir = ctx.resourceDir + "bars\\";
-        const char* fill = kFills[std::clamp(st.fill, 0, 5)];
-
-        if (styled && (st.shape == 2 || st.shape == 3))
+        if (themed)
         {
-            const char* shape = st.shape == 2 ? "pill" : "chamfer";
-            UINT tw = 0, th = 0, fw = 0, fh = 0;
-            IDirect3DTexture8* track = ctx.textures->File(dir + "combos\\" + shape + "_track.png", &tw, &th);
-            IDirect3DTexture8* full  = ctx.textures->File(dir + "combos\\" + shape + "_" + fill + ".png", &fw, &fh);
-            if (track != nullptr && full != nullptr && tw > 0 && fw > 0)
-            {
-                const float margin = st.shape == 2 ? 10.0f : 5.0f;
-                Slice3(gui, track, static_cast<float>(tw), pos, size, margin, size.x, Rgba{1, 1, 1, 1}, alpha);
-                if (frac > 0.0f)
-                    Slice3(gui, full, static_cast<float>(fw), pos, size, margin, size.x * frac, Rgba{1, 1, 1, 1}, alpha);
-                return;
-            }
-        }
-        if (styled && st.shape == 1)
-        {
+            const char* fill = ember::DockThemeBarFill(ember::CurrentDockTheme());
+            char name[64]{}; // called ~20+ times a frame: no path string, Under() finds the texture
+            ::sprintf_s(name, "fill_%s_white", fill);
             UINT fw = 0, fh = 0, gw = 0, gh = 0;
-            IDirect3DTexture8* frame = ctx.textures->File(dir + "frame_bar_9slice.png", &fw, &fh);
-            IDirect3DTexture8* tex   = ctx.textures->File(dir + "fill_" + fill + (st.tint ? "_white" : "") + ".png", &gw, &gh);
+            IDirect3DTexture8* frame = ctx.textures->Under(ctx.resourceDir, "bars\\", "frame_bar_9slice", &fw, &fh);
+            IDirect3DTexture8* tex   = ctx.textures->Under(ctx.resourceDir, "bars\\", name, &gw, &gh);
             if (frame != nullptr && tex != nullptr)
             {
                 const float m = std::min(3.0f, size.y * 0.25f);
@@ -88,18 +60,19 @@ namespace farplaneui::mod
                 const float w = size.x * frac;
                 if (w > 0.0f)
                 {
-                    const bool tile = st.fill == 4 || st.fill == 5; // hatch, stone
+                    const bool hatch = std::strcmp(fill, "hatch") == 0;
+                    const bool tile  = hatch || std::strcmp(fill, "stone") == 0;
                     float u0 = 0.0f, u1 = 1.0f;
                     if (tile)
                     {
                         u1 = w / 256.0f;
-                        if (st.fill == 4 && st.animate)
+                        if (hatch)
                         {
                             const float scroll = static_cast<float>(std::fmod(Seconds() * 24.0 / 256.0, 1.0));
                             u0 -= scroll, u1 -= scroll;
                         }
                     }
-                    ui::ImageAt(gui, tex, pos, ImVec2(w, size.y), ImVec2(u0, 0), ImVec2(u1, 1), st.tint ? color : Rgba{1, 1, 1, 1}, alpha);
+                    ui::ImageAt(gui, tex, pos, ImVec2(w, size.y), ImVec2(u0, 0), ImVec2(u1, 1), color, alpha);
                 }
                 return;
             }
@@ -111,75 +84,23 @@ namespace farplaneui::mod
             ui::ImageAt(gui, ctx.white, pos, ImVec2(size.x * frac, size.y), ImVec2(0, 0), ImVec2(1, 1), color, alpha);
     }
 
-    void ComboBar(Context& ctx, IGuiManager* gui, const ImVec2& pos, const ImVec2& size, float frac, const char* shape, const char* fill, float alpha)
+    void ComboBar(Context& ctx, host::Gui* gui, const ImVec2& pos, const ImVec2& size, float frac, const char* shape, const char* fill, float alpha)
     {
-        const std::string dir = ctx.resourceDir + "bars\\combos\\";
         UINT tw = 0, th = 0, fw = 0, fh = 0;
-        IDirect3DTexture8* track = ctx.textures->File(dir + shape + "_track.png", &tw, &th);
-        IDirect3DTexture8* full  = ctx.textures->File(dir + shape + "_" + fill + ".png", &fw, &fh);
+        char name[64]{};
+        ::sprintf_s(name, "%s_track", shape);
+        IDirect3DTexture8* track = ctx.textures->Under(ctx.resourceDir, "bars\\combos\\", name, &tw, &th);
+        ::sprintf_s(name, "%s_%s", shape, fill);
+        IDirect3DTexture8* full = ctx.textures->Under(ctx.resourceDir, "bars\\combos\\", name, &fw, &fh);
         if (track == nullptr || full == nullptr || tw == 0 || fw == 0)
         {
-            DrawBar(ctx, gui, pos, size, frac, art::ember, alpha, true);
+            DrawBar(ctx, gui, pos, size, frac, art::ember, alpha, false);
             return;
         }
-        const float margin = std::string(shape) == "pill" ? 10.0f : 5.0f;
+        const float margin = std::strcmp(shape, "pill") == 0 ? 10.0f : 5.0f;
         Slice3(gui, track, static_cast<float>(tw), pos, size, margin, size.x, Rgba{1, 1, 1, 1}, alpha);
         if (frac > 0.0f)
             Slice3(gui, full, static_cast<float>(fw), pos, size, margin, size.x * std::clamp(frac, 0.0f, 1.0f), Rgba{1, 1, 1, 1}, alpha);
     }
 
-    void LoadBars(IConfigurationManager* cfg, const char* alias)
-    {
-        auto& b  = Bars();
-        b.shape  = std::clamp(cfg->GetInt32(alias, "bars", "shape", b.shape), 0, 3);
-        b.fill   = std::clamp(cfg->GetInt32(alias, "bars", "fill", b.fill), 0, 5);
-        b.tint   = cfg->GetBool(alias, "bars", "tint", b.tint);
-        b.timers = cfg->GetBool(alias, "bars", "timers", b.timers);
-        b.meters = cfg->GetBool(alias, "bars", "meters", b.meters);
-        b.animate = cfg->GetBool(alias, "bars", "animate", b.animate);
-    }
-    void SaveBars(IConfigurationManager* cfg, const char* alias)
-    {
-        const auto& b = Bars();
-        ui::SetI(cfg, alias, "bars", "shape", b.shape);
-        ui::SetI(cfg, alias, "bars", "fill", b.fill);
-        ui::SetB(cfg, alias, "bars", "tint", b.tint);
-        ui::SetB(cfg, alias, "bars", "timers", b.timers);
-        ui::SetB(cfg, alias, "bars", "meters", b.meters);
-        ui::SetB(cfg, alias, "bars", "animate", b.animate);
-    }
-    void BarSettings(Context& ctx, IGuiManager* gui)
-    {
-        auto& b = Bars();
-        cfg::Grid g(gui, ctx);
-        static const char* fillNames[] = {"Ember", "Twilight", "Gilded", "Misty", "Hatch", "Stone"};
-        bool ch = g.Choice("Shape", "Classic flat bars, the framed bar, or the pill / chamfer strips.", b.shape, kShapes, 4);
-        ch |= g.Choice("Fill", "Fill style for styled bars.", b.fill, fillNames, 6);
-        ch |= g.Toggle("Colour by meaning", "Framed: tint the fill with each bar's own colour (HP green/red, spells blue). Pill / chamfer keep their own colours.", b.tint);
-        ch |= g.Toggle("Animate hatch", "Scroll the hatch stripes.", b.animate);
-        g.Section("Use the style for");
-        ch |= g.Toggle("Timers and cast bar", "Buff timers, recasts, party abilities and the cast bar.", b.timers);
-        ch |= g.Toggle("HP / MP / TP bars", "Target bar, points, ticks, enemy list and alliance bars.", b.meters);
-        g.Free();
-        // Live preview of the current style.
-        gui->Dummy(ImVec2(0, 6));
-        const float w = std::min(360.0f, gui->GetContentRegionAvail().x);
-        const Rgba samples[] = {Rgba{0.55f, 0.82f, 0.62f, 1}, art::amber, Rgba{0.45f, 0.62f, 0.95f, 1}, art::ember};
-        const float fracs[]  = {0.85f, 0.55f, 0.7f, 0.3f};
-        for (int i = 0; i < 4; ++i)
-        {
-            const ImVec2 p = gui->GetCursorScreenPos();
-            DrawBar(ctx, gui, ImVec2(p.x + 4, p.y + 4), ImVec2(w, 16.0f), fracs[i], samples[i], 1.0f, i < 2);
-            gui->Dummy(ImVec2(w + 8, 26.0f));
-        }
-        if (ch)
-            ctx.MarkDirty();
-    }
 } // namespace farplaneui::mod
-
-namespace farplaneui
-{
-    void BarStyleModule::Load(IConfigurationManager* cfg, const char* alias) { mod::LoadBars(cfg, alias); }
-    void BarStyleModule::Save(IConfigurationManager* cfg, const char* alias) const { mod::SaveBars(cfg, alias); }
-    void BarStyleModule::RenderSettings(Context& ctx, IGuiManager* gui) { mod::BarSettings(ctx, gui); }
-} // namespace farplaneui

@@ -21,12 +21,12 @@ namespace farplaneui
         // Bitmask is by container id (bit = 1 << id).
     } // namespace
 
-    void InventoryModule::Load(IConfigurationManager* cfg, const char* alias)
+    void InventoryModule::Load(host::Config* cfg, const char* alias)
     {
         mod::LoadDock(cfg, alias, "inventory", show_, docked_, locked_, user_);
         bags_ = cfg->GetUInt32(alias, "inventory", "bags", bags_);
     }
-    void InventoryModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void InventoryModule::Save(host::Config* cfg, const char* alias) const
     {
         mod::SaveDock(cfg, alias, "inventory", show_, docked_, locked_, user_);
         char buf[16]{};
@@ -58,7 +58,7 @@ namespace farplaneui
         ctx.Print("/fpui inventory [show|hide|dock|undock|lock|unlock] | bag <" + keys + "> (toggles)");
         return true;
     }
-    void InventoryModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void InventoryModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         mod::DockSettings(g, ctx, show_, docked_, locked_);
@@ -73,7 +73,7 @@ namespace farplaneui
             }
         }
     }
-    void InventoryModule::Render(Context& ctx, IGuiManager* gui)
+    void InventoryModule::Render(Context& ctx, host::Gui* gui)
     {
         if (!show_ || bags_ == 0)
             return;
@@ -147,7 +147,7 @@ namespace farplaneui
                 gui->PopFont();
                 gui->SetCursorScreenPos(o);
                 gui->Dummy(ImVec2(0, 0));
-                mod::EndPanel(p, &user_, docked_, ctx);
+                mod::EndPanel(p, &user_, docked_, ctx, "inventory");
                 return;
             }
             // One line along the bottom: "Inventory 20/29 - Satchel 29/29 - Wardrobe 24/24".
@@ -168,6 +168,6 @@ namespace farplaneui
                 gui->TextColored(ToVec4(r.used >= r.cap ? ctx.palette->danger : r.used * 100 >= r.cap * 85 ? art::ember : art::gold_hi), "%u/%u", r.used, r.cap);
             }
         }
-        mod::EndPanel(p, &user_, docked_, ctx);
+        mod::EndPanel(p, &user_, docked_, ctx, "inventory");
     }
 } // namespace farplaneui

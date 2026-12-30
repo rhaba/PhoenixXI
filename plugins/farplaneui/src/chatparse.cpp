@@ -74,7 +74,7 @@ namespace farplaneui::chat
         constexpr const char* kElements[] = {"[Fire]", "[Ice]", "[Wind]", "[Earth]", "[Lightning]", "[Water]", "[Light]", "[Dark]"};
     } // namespace
 
-    auto Decode(IChatManager* chatMgr, const char* raw) -> std::vector<std::vector<Segment>>
+    auto Decode(host::Chat* chatMgr, const char* raw) -> std::vector<std::vector<Segment>>
     {
         std::vector<std::vector<Segment>> lines(1);
         if (raw == nullptr)
@@ -149,7 +149,9 @@ namespace farplaneui::chat
                 size_t j = i + 1;
                 while (j < n && p[j] != 0xFD && j - i < 8)
                     ++j;
-                i = j;
+                // Skip through the closing FD. With none (a cut-short token) stop before byte j, so the loop's
+                // ++i lands on it instead of dropping a real character.
+                i = j < n && p[j] == 0xFD ? j : j - 1;
                 seg().text += "{?}";
                 continue;
             }

@@ -25,23 +25,6 @@ namespace farplaneui
             using namespace std::chrono;
             return duration<double>(steady_clock::now().time_since_epoch()).count();
         }
-        auto Bits(const uint8_t* d, uint32_t size, uint32_t pos, uint32_t count) -> uint32_t
-        {
-            uint32_t v = 0;
-            for (uint32_t i = 0; i < count; ++i)
-            {
-                const uint32_t b = pos + i;
-                if (b / 8 >= size)
-                    break;
-                v |= static_cast<uint32_t>((d[b / 8] >> (b % 8)) & 1u) << i;
-            }
-            return v;
-        }
-        auto U32(const uint8_t* d, uint32_t size, uint32_t o) -> uint32_t
-        {
-            return o + 4 <= size ? static_cast<uint32_t>(d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | (static_cast<uint32_t>(d[o + 3]) << 24)) : 0;
-        }
-        auto U16(const uint8_t* d, uint32_t size, uint32_t o) -> uint32_t { return o + 2 <= size ? static_cast<uint32_t>(d[o] | (d[o + 1] << 8)) : 0; }
         template <size_t N>
         auto In(uint32_t m, const uint16_t (&set)[N]) -> bool
         {
@@ -96,19 +79,17 @@ namespace farplaneui
         fx_[target][static_cast<uint16_t>(buff)] = NowS() + seconds;
     }
 
-    void MobDebuffModule::IncomingPacket(Context& ctx, uint16_t id, uint32_t size, const uint8_t* data)
+    void MobDebuffModule::IncomingPacket(Context& ctx, const packets::Packet& in)
     {
         (void)ctx;
-        if (data == nullptr)
-            return;
-        if (id == 0x00A) // zoned: nothing carries over
+        if (in.Zoning()) // zoned: nothing carries over
         {
             fx_.clear();
             return;
         }
-        if (id == 0x029) // battle message: wear-off / death
+        if (const auto* m = in.As<packets::BattleMessage>(); m != nullptr) // battle message: wear-off / death
         {
-            const uint32_t target = U32(data, size, 0x08), param = U32(data, size, 0x0C), msg = U16(data, size, 0x18) & 0x7FFF;
+            const uint32_t target = m->target, param = m->param, msg = m->message;
             if (In(msg, kDeath))
                 fx_.erase(target);
             else if (In(msg, kStatusOff))
@@ -116,25 +97,20 @@ namespace farplaneui
                     it->second.erase(static_cast<uint16_t>(param));
             return;
         }
-        if (id != 0x028)
+        if (ctx.action == nullptr)
             return;
-        const uint32_t category = Bits(data, size, 82, 4), action = Bits(data, size, 86, 16);
+        const action::Packet& p = *ctx.action;
+        const uint32_t category = p.category, action = p.param;
         const auto* known       = FindAction(category, action);
-        const uint32_t targets  = Bits(data, size, 72, 6);
-        uint32_t pos = 150;
-        for (uint32_t t = 0; t < targets && pos / 8 < size; ++t)
+        for (uint32_t t = 0; t < p.targetsDecoded; ++t)
         {
-            const uint32_t target = Bits(data, size, pos, 32);
-            pos += 32;
-            const uint32_t actions = Bits(data, size, pos, 4);
-            pos += 4;
-            for (uint32_t a = 0; a < actions && pos / 8 < size; ++a)
+            const action::Target& tg = p.targets[t];
+            const uint32_t target    = tg.id;
+            for (uint32_t a = 0; a < tg.count; ++a)
             {
-                pos += 5 + 12 + 7 + 3;
-                const uint32_t param = Bits(data, size, pos, 17);
-                pos += 17;
-                const uint32_t msg = Bits(data, size, pos, 10);
-                pos += 10 + 31;
+                const action::Action& ac = p.ActionOf(tg, a);
+                const uint32_t param     = ac.param;
+                const uint32_t msg       = ac.message;
                 if (In(msg, kDeath))
                     fx_.erase(target);
                 else if (In(msg, kStatusOn))
@@ -152,18 +128,8 @@ namespace farplaneui
                         if (auto it = fx_.find(target); it != fx_.end())
                             it->second.erase(known->clears);
                 }
-                if (Bits(data, size, pos++, 1) != 0) // additional effect
-                {
-                    pos += 10;
-                    const uint32_t ap = Bits(data, size, pos, 17);
-                    pos += 17;
-                    const uint32_t am = Bits(data, size, pos, 10);
-                    pos += 10;
-                    if (am == 160 || am == 164) // "<target> is <status>." from a proc
-                        Add(target, ap, FallbackSeconds(ap));
-                }
-                if (Bits(data, size, pos++, 1) != 0) // spikes
-                    pos += 10 + 14 + 10;
+                if (ac.hasAdd && (ac.addMessage == 160 || ac.addMessage == 164)) // additional effect: "<target> is <status>." from a proc
+                    Add(target, ac.addParam, FallbackSeconds(ac.addParam));
             }
         }
     }
@@ -183,10 +149,10 @@ namespace farplaneui
         }
     }
 
-    void MobDebuffModule::Render(Context& ctx, IGuiManager* gui)
+    void MobDebuffModule::Render(Context& ctx, host::Gui* gui)
     {
         const Rect& bar = ctx.targetBarRect;
-        if (!show_ || !bar.valid())
+        if (!show_ || !bar.valid() || mod::Zoning(ctx))
             return;
         auto* mm  = ctx.core->GetMemoryManager();
         auto* ent = mm != nullptr ? mm->GetEntity() : nullptr;
@@ -238,9 +204,9 @@ namespace farplaneui
         gui->End();
     }
 
-    void MobDebuffModule::Load(IConfigurationManager* cfg, const char* alias) { show_ = cfg->GetBool(alias, "mobfx", "show", show_); }
-    void MobDebuffModule::Save(IConfigurationManager* cfg, const char* alias) const { ui::SetB(cfg, alias, "mobfx", "show", show_); }
-    void MobDebuffModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void MobDebuffModule::Load(host::Config* cfg, const char* alias) { show_ = cfg->GetBool(alias, "mobfx", "show", show_); }
+    void MobDebuffModule::Save(host::Config* cfg, const char* alias) const { ui::SetB(cfg, alias, "mobfx", "show", show_); }
+    void MobDebuffModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         if (g.Toggle("Enabled", "Debuffs on your target as status icons with their time left, just above the target bar. Tracked from combat "

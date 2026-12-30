@@ -9,7 +9,9 @@
 #pragma once
 #endif
 
-#include "Ashita.h"
+#include "host/host.hpp"
+#include "quadbatch.hpp"
+#include "renderprobe.hpp"
 #include "settings.hpp"
 #include "theme.hpp"
 
@@ -45,12 +47,32 @@ namespace farplaneui
         uint64_t endscene{0}, endsceneBack{0}, draws{0}, under{0}, hidden{0}, errors{0}, calls{0};
     };
 
+    // Where one dock draw spends its time (/fpui perf), and how many pictures it drew.
+    struct MaskProbe
+    {
+        enum Part : size_t { Front, Capture, Image, Flies, Overlay, Labels, Restore, Count };
+        static constexpr const char* Names[] = {"front", "state-capture", "background", "pyreflies", "dock", "labels", "state-restore"};
+        bool on{false};
+        uint32_t frame{0};
+        uint64_t pictures{0};
+        std::array<renderprobe::Sample, Count> parts{};
+    };
+
     // Extra textured quads drawn with the band (under the game UI and every ImGui window).
     struct SpriteQuad
     {
         IDirect3DTexture8* tex;
         float x, y, w, h, u0, v0, u1, v1;
         Rgba color;
+    };
+
+    // Short labels drawn in that same under-UI pass (status timers). x,y is the top-left of a box `w` wide;
+    // the text is centred in it. All labels in one frame share labelPx_.
+    struct OverlayLabel
+    {
+        float x, y, w;
+        uint32_t argb;
+        char text[12];
     };
 
     class Mask
@@ -66,11 +88,14 @@ namespace farplaneui
 
         IDirect3DDevice8* device_{nullptr};
         ID3DXSprite* sprite_{nullptr};
+        ID3DXFont* labelFont_{nullptr};
+        int labelFontPx_{0};
         DWORD stateBlock_{0};
         std::array<Texture, static_cast<size_t>(Tex::Count)> textures_{};
         int loaded_{0};
 
         std::vector<Fly> flies_;
+        QuadBatch flyMotes_, flyDots_; // the pyreflies' pictures this frame, drawn together
         std::mt19937 rng_{std::random_device{}()};
         std::chrono::steady_clock::time_point start_{std::chrono::steady_clock::now()};
         double last_{-1.0};
@@ -92,7 +117,10 @@ namespace farplaneui
         float top_{-1.0f}, bottom_{0.0f};
         bool setup_{false};
         MaskStats stats_{};
-        std::vector<SpriteQuad> overlay_; // set by the host each frame (Ember dock)
+        MaskProbe probe_{};
+        std::vector<SpriteQuad> overlay_; // set by the host each frame (Ember dock, player status icons)
+        std::vector<OverlayLabel> labels_; // same pass as overlay_; cleared by the host each Present
+        int labelPx_{0};                   // pixel height for labels_ this frame (0: do not draw them)
         // Called once per frame when the 3D scene is finished, just before the mask draws (the shadow
         // effects' front batch, worldring.cpp DrawFront).
         void (*beforeDraw_)(void* user){nullptr};
@@ -101,6 +129,8 @@ namespace farplaneui
         // Band background image (artkit\mask_*.png), loaded when the chosen file changes.
         IDirect3DTexture8* image_{nullptr};
         std::string imageFile_;
+        std::string imageChoice_; // the setting and screen width imageFile_ was picked for
+        UINT imageScreenW_{0};
         UINT imageW_{0}, imageH_{0}, imageTexW_{0}, imageTexH_{0};
         auto BandImage(const std::string& choice) -> IDirect3DTexture8*;
 
@@ -137,10 +167,13 @@ namespace farplaneui
 
         void DrawOnce(bool under, const Settings& s, const Palette& c, bool hidden);
         void DrawOverlay(void);
+        void DrawLabels(void);
+        void EnsureLabelFont(int px);
         void DrawBand(const Settings& s, const Palette& c);
         void DrawFlies(const Settings& s, const Palette& c, float w, float top, float bottom, float dt, float t);
         void DrawSending(const Fly& f, float x, float y, float life, float t);
         auto SpawnFly(bool sending, float w, float top, float bottom, bool anywhere) -> Fly;
+        void AddFly(Tex t, float x, float y, float w, float h, const Rgba& c, float alpha);
         void Draw(Tex t, float x, float y, float w, float h, const Rgba& c, float alpha);
     };
 

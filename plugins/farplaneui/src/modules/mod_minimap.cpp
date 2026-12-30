@@ -12,7 +12,7 @@
  *               fn sig "8B542408568D4424108BF18B4C2410508B44240C",
  *               this = **(sig "8B7424148B4424108B7C240C8B0D" + 0x0E)
  *   DAT id    : flags & 0x0F: 0 -> 5312+off, 1 -> 53295+off, 2 -> 54295+off; path via
- *               IResourceManager::GetFilePath (XiPivot-aware because XiPivot hooks file access)
+ *               host::Resources::GetFilePath (XiPivot-aware because XiPivot hooks file access)
  *   image     : 44-byte header at DAT+0x41 (width @+4, height @+8, bitCount @+0x0E, type @+0x28);
  *               type 0x0A = bitmap (8-bit: 256 BGRA palette then indices; bottom-up rows),
  *               'DXT1'..'DXT5' = compressed blocks after 8 extra bytes
@@ -22,8 +22,16 @@
  * calibration as the DAT map), then the game DAT, then the legacy <zone>.png with ini calibration.
  */
 #include "common.hpp"
+#include "gamecode.hpp"
+#include "../rendered.hpp"
 #include "../ember.hpp"
+#include "../lockbits.hpp"
+#include "../mapgrid.hpp"
+#include "../mapwheel.hpp"
+#include "../roundmap.hpp"
+#include "../ember_rail.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -39,16 +47,23 @@ namespace farplaneui
 
         using FloorFn = int32_t(__thiscall*)(void* self, float x, float y, float z);
 
+        // [addr, addr + n) committed and readable. The range may cross from one memory region into the next (the
+        // map table spans several: requiring one region stopped the scan before the Aht Urhgan zones).
         auto Readable(uintptr_t addr, size_t n) -> bool
         {
-            if (addr == 0)
+            if (addr == 0 || n == 0)
                 return false;
-            MEMORY_BASIC_INFORMATION mbi{};
-            if (::VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) != sizeof(mbi))
-                return false;
-            if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0)
-                return false;
-            return addr + n <= reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+            const uintptr_t end = addr + n;
+            for (uintptr_t at = addr; at < end;)
+            {
+                MEMORY_BASIC_INFORMATION mbi{};
+                if (::VirtualQuery(reinterpret_cast<LPCVOID>(at), &mbi, sizeof(mbi)) != sizeof(mbi))
+                    return false;
+                if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0)
+                    return false;
+                at = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+            }
+            return true;
         }
         auto RdU32(uintptr_t a) -> uintptr_t { return Readable(a, 4) ? *reinterpret_cast<const uint32_t*>(a) : 0u; }
 
@@ -79,17 +94,21 @@ namespace farplaneui
     void MinimapModule::Scan(Context& ctx)
     {
         scanned_        = true;
-        const HMODULE m = ::GetModuleHandleA("FFXiMain.dll");
-        if (m == nullptr)
+        if (!gamecode::Game())
             return;
-        const auto base = reinterpret_cast<uintptr_t>(m);
-        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-        const auto* nt  = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + static_cast<uintptr_t>(dos->e_lfanew));
-        const uintptr_t size = nt->OptionalHeader.SizeOfImage;
-        const uintptr_t t    = Ashita::Memory::FindPattern(base, size, kTableSig, 0, 0);
-        table_               = t != 0 ? RdU32(t + 0x1C) : 0;
-        floorFn_             = Ashita::Memory::FindPattern(base, size, kFloorFnSig, 0, 0);
-        floorThis_           = Ashita::Memory::FindPattern(base, size, kFloorThis, 0x0E, 0);
+        const uintptr_t t   = gamecode::Find(kTableSig);
+        table_              = t != 0 ? RdU32(t + 0x1C) : 0;
+        floorFn_            = gamecode::Find(kFloorFnSig);
+        const uintptr_t obj = gamecode::Find(kFloorThis);
+        floorThis_          = obj != 0 ? obj + 0x0E : 0;
+        // The table has no count. Reading on to kMaxEntries took the memory after it (text and other data) as pages: 309
+        // junk entries on this client, some claiming real zones and floors, so a zone could resolve to a page that is not a
+        // map (/fpui minimap audit, 2026-11-07). The real table: 661 pages, zones 1-291, scale never 0, DAT flag 0 or 1.
+        // It ends at the first entry that breaks those rules.
+        entries_ = 0;
+        for (MapEntry e{}; entries_ < kMaxEntries && ReadEntry(entries_, e); ++entries_)
+            if (e.zone == 0 || e.zone >= 512 || e.scale == 0 || (e.flags & 0x0Fu) > 2u)
+                break;
         if (table_ == 0)
             ctx.Print("Minimap: map table signature not found (client version?); only PNG maps can be shown.");
         if (floorFn_ == 0 || floorThis_ == 0)
@@ -126,14 +145,14 @@ namespace farplaneui
 
     void MinimapModule::FreeMap(void)
     {
-        if (datTex_ != nullptr)
-            datTex_->Release();
+        // Decoded DAT pages stay in datCache_. Release() frees them.
         datTex_ = nullptr;
         tex_    = nullptr;
         texW_ = texH_ = 0;
     }
 
-    auto MinimapModule::LoadDat(Context& ctx, uint32_t fileId) -> bool
+    // A map page's picture from its DAT file, as a texture the caller owns.
+    auto MinimapModule::DecodeDat(Context& ctx, uint32_t fileId, CachedDat& out, std::string& why) -> bool
     {
         auto* rm = ctx.core->GetResourceManager();
         char path[MAX_PATH]{};
@@ -142,13 +161,13 @@ namespace farplaneui
         rm->GetFilePath(fileId, path, sizeof(path));
         if (path[0] == '\0')
         {
-            status_ = "no DAT path for file id " + std::to_string(fileId);
+            why = "no DAT path for file id " + std::to_string(fileId);
             return false;
         }
         FILE* f = nullptr;
         if (::fopen_s(&f, path, "rb") != 0 || f == nullptr)
         {
-            status_ = std::string("cannot open ") + path;
+            why = std::string("cannot open ") + path;
             return false;
         }
         std::vector<uint8_t> d;
@@ -164,14 +183,14 @@ namespace farplaneui
         constexpr size_t H = 0x41, HS = 0x2C; // header size 44 (boussole ImageHeader)
         if (d.size() < H + HS)
         {
-            status_ = "DAT too small";
+            why = "DAT too small";
             return false;
         }
         const auto w = static_cast<int32_t>(U32(d, H + 4)), h = static_cast<int32_t>(U32(d, H + 8));
         const uint32_t bits = U16(d, H + 0x0E), type = U32(d, H + 0x28);
         if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
         {
-            status_ = "bad DAT image size";
+            why = "bad DAT image size";
             return false;
         }
         const auto uw = static_cast<UINT>(w), uh = static_cast<UINT>(h);
@@ -185,10 +204,11 @@ namespace farplaneui
             if (bpp == 0 || bpp > 4 || d.size() < need ||
                 FAILED(ctx.device->CreateTexture(uw, uh, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &t)) || t == nullptr)
             {
-                status_ = "bitmap decode failed";
+                why = "bitmap decode failed";
                 return false;
             }
-            if (FAILED(t->LockRect(0, &lr, nullptr, 0)))
+            uint8_t* const texBits = LockBits(t, lr);
+            if (texBits == nullptr)
             {
                 t->Release();
                 return false;
@@ -216,7 +236,7 @@ namespace farplaneui
                 }
                 o += bits == 8 ? 1 : bpp;
                 const size_t x = i % uw, y = uh - 1 - i / uw; // rows stored bottom-up
-                uint8_t* dst = static_cast<uint8_t*>(lr.pBits) + y * static_cast<size_t>(lr.Pitch) + x * 4;
+                uint8_t* dst = texBits + y * static_cast<size_t>(lr.Pitch) + x * 4;
                 dst[0] = b, dst[1] = g, dst[2] = r, dst[3] = a;
             }
             t->UnlockRect(0);
@@ -229,29 +249,69 @@ namespace farplaneui
             const size_t src = H + HS + 8;
             if (d.size() < src + bw * bh * bs || FAILED(ctx.device->CreateTexture(uw, uh, 1, 0, fmt, D3DPOOL_MANAGED, &t)) || t == nullptr)
             {
-                status_ = "DXT decode failed";
+                why = "DXT decode failed";
                 return false;
             }
-            if (FAILED(t->LockRect(0, &lr, nullptr, 0)))
+            uint8_t* const texBits = LockBits(t, lr);
+            if (texBits == nullptr)
             {
                 t->Release();
                 return false;
             }
             for (size_t row = 0; row < bh; ++row)
-                std::memcpy(static_cast<uint8_t*>(lr.pBits) + row * static_cast<size_t>(lr.Pitch), d.data() + src + row * bw * bs, bw * bs);
+                std::memcpy(texBits + row * static_cast<size_t>(lr.Pitch), d.data() + src + row * bw * bs, bw * bs);
             t->UnlockRect(0);
         }
         else
         {
             char b[64]{};
             ::sprintf_s(b, "unsupported DAT image type 0x%08X", type);
-            status_ = b;
+            why = b;
             return false;
         }
-        datTex_ = tex_ = t;
-        texW_ = uw, texH_ = uh;
-        source_ = std::string("DAT ") + std::to_string(fileId);
+        out = CachedDat{t, uw, uh};
         return true;
+    }
+
+    auto MinimapModule::LoadDat(Context& ctx, uint32_t fileId) -> bool
+    {
+        CachedDat& page = datCache_[fileId];
+        if (page.tex == nullptr && !DecodeDat(ctx, fileId, page, status_))
+            return false;
+        datTex_ = tex_ = page.tex;
+        texW_ = page.w, texH_ = page.h;
+        source_ = "DAT " + std::to_string(fileId);
+        return true;
+    }
+
+    auto MinimapModule::FileId(const MapEntry& e) -> uint32_t
+    {
+        const uint32_t lo = e.flags & 0x0Fu;
+        return lo == 0 ? 5312u + e.datOffset : lo == 1 ? 53295u + e.datOffset : lo == 2 ? 54295u + e.datOffset : 5522u;
+    }
+
+    auto MinimapModule::Pages(Context& ctx, uint32_t zone) -> std::vector<zonemap::Page>
+    {
+        if (!scanned_)
+            Scan(ctx);
+        std::vector<zonemap::Page> pages;
+        MapEntry e{};
+        for (uint32_t i = 0; i < entries_ && ReadEntry(i, e); ++i)
+            if (e.zone == zone)
+                pages.push_back({FileId(e), static_cast<int32_t>(e.floorId), static_cast<float>(std::abs(e.scale)) / 5.0f,
+                    static_cast<float>(e.offsetX), static_cast<float>(e.offsetY)});
+        return pages;
+    }
+
+    auto MinimapModule::Load(Context& ctx, uint32_t file) -> Picture
+    {
+        Picture p;
+        CachedDat page;
+        if (DecodeDat(ctx, file, page, p.why))
+            p.texture = page.tex;
+        else if (p.why.empty())
+            p.why = "The map can't be loaded.";
+        return p;
     }
 
     void MinimapModule::SelectMap(Context& ctx, uint32_t zone, int32_t floor)
@@ -265,7 +325,7 @@ namespace farplaneui
         // Find the entry for (zone, floor); first entry of the zone if floor is unknown/unmatched.
         MapEntry first{}, e{};
         bool haveFirst = false;
-        for (uint32_t i = 0; i < kMaxEntries && ReadEntry(i, e); ++i)
+        for (uint32_t i = 0; i < entries_ && ReadEntry(i, e); ++i)
         {
             if (e.zone != zone)
                 continue;
@@ -293,14 +353,197 @@ namespace farplaneui
                 return;
             }
             // 2. the game's own map DAT
-            const uint32_t lo  = entry_.flags & 0x0Fu;
-            const uint32_t id  = lo == 0 ? 5312u + entry_.datOffset : lo == 1 ? 53295u + entry_.datOffset : lo == 2 ? 54295u + entry_.datOffset : 5522u;
-            if (LoadDat(ctx, id))
+            if (LoadDat(ctx, FileId(entry_)))
                 return;
         }
         else
             status_ = table_ == 0 ? "map table not found" : "zone has no map";
         // 3. legacy per-zone PNG with ini calibration (handled in Render)
+    }
+
+    // /fpui minimap audit: every map page in the game's table, checked the way SelectMap / LoadDat would load it, without
+    // travelling there: the DAT path, whether it opens, and its image header. Written to <Ashita>\logs\farplaneui_minimap_audit.log,
+    // one chat line with the counts. A tester's log shows every zone that would come up blank on that install.
+    void MinimapModule::Audit(Context& ctx)
+    {
+        if (!scanned_)
+            Scan(ctx);
+        auto* rm = ctx.core->GetResourceManager();
+        if (table_ == 0 || entries_ == 0 || rm == nullptr)
+        {
+            ctx.Print("Minimap audit: map table not found; nothing to check.");
+            return;
+        }
+        const std::string dir = std::string(ctx.core->GetInstallPath()) + "\\logs";
+        ::CreateDirectoryA(dir.c_str(), nullptr);
+        const std::string file = dir + "\\farplaneui_minimap_audit.log";
+        FILE* log = nullptr;
+        if (::fopen_s(&log, file.c_str(), "wb") != 0 || log == nullptr)
+            return;
+        ::fprintf(log, "FarplaneUI minimap audit. One line per map page: zone, floor, table fields, DAT id and path, result.\r\n");
+        unsigned pages = 0, ok = 0, bad = 0, overrides = 0;
+        std::vector<uint32_t> badZones;
+        MapEntry e{};
+        for (uint32_t i = 0; i < entries_ && ReadEntry(i, e); ++i)
+        {
+            if (e.zone == 0 || e.zone > 1023)
+                continue;
+            ++pages;
+            const uint32_t lo = e.flags & 0x0Fu;
+            const uint32_t id = lo == 0 ? 5312u + e.datOffset : lo == 1 ? 53295u + e.datOffset : lo == 2 ? 54295u + e.datOffset : 5522u;
+            char path[MAX_PATH]{};
+            rm->GetFilePath(id, path, sizeof(path));
+            std::string result;
+            const std::string png = ctx.resourceDir + "maps\\" + std::to_string(e.zone) + "_" + std::to_string(e.floorId) + ".png";
+            const bool hasOverride = ::GetFileAttributesA(png.c_str()) != INVALID_FILE_ATTRIBUTES;
+            if (path[0] == '\0')
+                result = "FAIL no DAT path";
+            else
+            {
+                FILE* f = nullptr;
+                if (::fopen_s(&f, path, "rb") != 0 || f == nullptr)
+                    result = "FAIL cannot open";
+                else
+                {
+                    uint8_t hd[0x41 + 0x2C]{};
+                    std::fseek(f, 0, SEEK_END);
+                    const long n = std::ftell(f);
+                    std::fseek(f, 0, SEEK_SET);
+                    const size_t got = std::fread(hd, 1, sizeof(hd), f);
+                    std::fclose(f);
+                    if (got < sizeof(hd))
+                        result = "FAIL DAT too small";
+                    else
+                    {
+                        auto u32 = [&](size_t o) { return static_cast<uint32_t>(hd[o] | (hd[o + 1] << 8) | (hd[o + 2] << 16) | (static_cast<uint32_t>(hd[o + 3]) << 24)); };
+                        const auto w = static_cast<int32_t>(u32(0x41 + 4)), h = static_cast<int32_t>(u32(0x41 + 8));
+                        const uint32_t bits = static_cast<uint32_t>(hd[0x41 + 0x0E] | (hd[0x41 + 0x0F] << 8)), type = u32(0x41 + 0x28);
+                        char b[96]{};
+                        if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
+                            ::sprintf_s(b, "FAIL bad image size %dx%d", w, h);
+                        else if (type == 0x0Au)
+                        {
+                            const size_t px = static_cast<size_t>(w) * static_cast<size_t>(h), bpp = bits / 8u;
+                            const size_t need = 0x41 + 0x2C + (bits == 8 ? 1024 + px : px * bpp);
+                            if (bpp == 0 || bpp > 4 || static_cast<size_t>(n) < need)
+                                ::sprintf_s(b, "FAIL bitmap %dx%d %u-bit, file %ld < %zu", w, h, bits, n, need);
+                            else
+                                ::sprintf_s(b, "ok bitmap %dx%d %u-bit", w, h, bits);
+                        }
+                        else if (type >= 0x44585431u && type <= 0x44585435u)
+                            ::sprintf_s(b, "ok DXT%u %dx%d", type - 0x44585430u, w, h);
+                        else
+                            ::sprintf_s(b, "FAIL unsupported image type 0x%08X", type);
+                        result = b;
+                    }
+                }
+            }
+            const bool good = result.rfind("ok", 0) == 0;
+            good ? ++ok : ++bad;
+            if (hasOverride)
+                ++overrides;
+            if (!good && !hasOverride && std::find(badZones.begin(), badZones.end(), e.zone) == badZones.end())
+                badZones.push_back(e.zone);
+            const char* zn = rm->GetString("zones.names", e.zone);
+            ::fprintf(log, "zone %4u %-28s floor %3u idx %2u flags 0x%02X scale %4d key %4d datOff %5u off %5d,%5d -> DAT %5u %s : %s%s\r\n", e.zone,
+                zn != nullptr ? zn : "?", e.floorId, e.floorIndex, e.flags, e.scale, e.keyOffset, e.datOffset, e.offsetX, e.offsetY, id,
+                path[0] != '\0' ? path : "-", result.c_str(), hasOverride ? " (override PNG present)" : "");
+        }
+        // Zones the game can be in that have no page at all (the minimap stays blank there).
+        unsigned noPage = 0;
+        for (uint32_t z = 1; z < 300; ++z)
+        {
+            const char* zn = rm->GetString("zones.names", z);
+            if (zn == nullptr || zn[0] == '\0')
+                continue;
+            bool found = false;
+            for (uint32_t i = 0; i < entries_ && ReadEntry(i, e) && !found; ++i)
+                found = e.zone == z;
+            if (!found)
+            {
+                ++noPage;
+                ::fprintf(log, "zone %4u %-28s : no map page in the game's table\r\n", z, zn);
+            }
+        }
+        ::fprintf(log, "\r\n%u pages: %u ok, %u failing. %u zones with no page. %u override PNGs.\r\nZones with a failing page:", pages, ok, bad, noPage, overrides);
+        for (const uint32_t z : badZones)
+            ::fprintf(log, " %u", z);
+        ::fprintf(log, "\r\n");
+        ::fclose(log);
+        char b[200]{};
+        ::sprintf_s(b, "Minimap audit: %u map pages, %u ok, %u failing; %u zones without a map. Details: ", pages, ok, bad, noPage);
+        ctx.Print(std::string(b) + file);
+    }
+
+    // All maps: the game's /map screen and its map-marker view each ask whether you own the zone's map key item, through a
+    // call right after a push eax. With the option on, that call is replaced by mov eax,1 ("owned"), so every map opens.
+    // Technique as in the Ashita addon allmaps (atom0s); written here. The minimap itself never checks ownership: it reads
+    // the map DATs directly. The original bytes go back when the option is turned off or FarplaneUI unloads. A site that
+    // is not a call (already patched by the allmaps addon) is left alone and not restored by us.
+    namespace
+    {
+        struct CodePatch
+        {
+            uintptr_t at{0};
+            uint8_t saved[5]{};
+            bool on{false};
+        };
+        CodePatch g_mapCheck[2];
+        bool g_mapCheckScanned = false;
+        constexpr const char* kMapCheckSig[2] = {"50??????????83C4048886????????0FBF8E????????8A", // /map
+            "50??????????83C4048886????????0FBF96????????8A"};                                 // map marker view
+        constexpr uint8_t kOwned[5] = {0xB8, 0x01, 0x00, 0x00, 0x00};                          // mov eax, 1
+
+        auto WriteCode(uintptr_t at, const uint8_t* bytes, size_t n) -> bool
+        {
+            DWORD old = 0;
+            if (!::VirtualProtect(reinterpret_cast<void*>(at), n, PAGE_EXECUTE_READWRITE, &old))
+                return false;
+            std::memcpy(reinterpret_cast<void*>(at), bytes, n);
+            ::FlushInstructionCache(::GetCurrentProcess(), reinterpret_cast<void*>(at), n);
+            ::VirtualProtect(reinterpret_cast<void*>(at), n, old, &old);
+            return true;
+        }
+    } // namespace
+
+    void MinimapModule::ApplyAllMaps(Context& ctx)
+    {
+        if (!g_mapCheckScanned && allMaps_)
+        {
+            g_mapCheckScanned = true;
+            for (int i = 0; i < 2; ++i)
+            {
+                const uintptr_t hit = gamecode::Find(kMapCheckSig[i]);
+                if (hit != 0 && *reinterpret_cast<const uint8_t*>(hit + 1) == 0xE8) // the key item call
+                {
+                    g_mapCheck[i].at = hit + 1;
+                    std::memcpy(g_mapCheck[i].saved, reinterpret_cast<const void*>(hit + 1), 5);
+                }
+            }
+            if (g_mapCheck[0].at == 0 && g_mapCheck[1].at == 0)
+                ctx.Print("Minimap: all maps not available (map check not found, or the allmaps addon already did it).");
+        }
+        for (auto& p : g_mapCheck)
+        {
+            if (p.at == 0 || p.on == allMaps_)
+                continue;
+            if (allMaps_)
+                p.on = WriteCode(p.at, kOwned, 5);
+            else if (std::memcmp(reinterpret_cast<const void*>(p.at), kOwned, 5) == 0 && WriteCode(p.at, p.saved, 5))
+                p.on = false;
+            else
+                p.on = false; // someone else changed the bytes: leave them
+        }
+    }
+
+    void MinimapModule::RestoreAllMaps(void)
+    {
+        for (auto& p : g_mapCheck)
+        {
+            if (p.at != 0 && p.on && std::memcmp(reinterpret_cast<const void*>(p.at), kOwned, 5) == 0)
+                WriteCode(p.at, p.saved, 5);
+            p.on = false;
+        }
     }
 
     namespace { MinimapModule* g_minimap = nullptr; }
@@ -309,6 +552,7 @@ namespace farplaneui
     {
         core_     = ctx.core;
         g_minimap = this;
+        ctx.zoneMaps = this;
         if (auto* im = core_ != nullptr ? core_->GetInputManager() : nullptr; im != nullptr && im->GetMouse() != nullptr)
             im->GetMouse()->AddCallback("farplaneui_minimap", &MinimapModule::MouseCallback);
     }
@@ -319,7 +563,11 @@ namespace farplaneui
         MinimapModule* m = g_minimap;
         if (m == nullptr || msg != WM_MOUSEWHEEL || !m->show_ || !m->mapRect_.valid() || (::GetAsyncKeyState(VK_CONTROL) & 0x8000) == 0)
             return FALSE;
-        auto* gui = m->core_ != nullptr ? m->core_->GetGuiManager() : nullptr;
+        // Only while the map is really on screen: Render is skipped in cutscenes and after a fault, which would
+        // otherwise leave the last rectangle eating Ctrl + wheel. 250 ms is many frames even at low frame rates.
+        if (::GetTickCount() - m->mapRectAt_ > 250)
+            return FALSE;
+        auto* gui = host::GuiOf(m->core_);
         if (gui == nullptr)
             return FALSE;
         const ImVec2 p = gui->GetIO().MousePos;
@@ -327,6 +575,7 @@ namespace farplaneui
         if (p.x < r.x || p.y < r.y || p.x >= r.x + r.w || p.y >= r.y + r.h)
             return FALSE;
         m->wheel_ += static_cast<float>(GET_WHEEL_DELTA_WPARAM(w)) / static_cast<float>(WHEEL_DELTA);
+        m->wheelAt_ = ::GetTickCount();
         return TRUE;
     }
     void MinimapModule::Release(void)
@@ -334,6 +583,11 @@ namespace farplaneui
         if (auto* im = core_ != nullptr ? core_->GetInputManager() : nullptr; im != nullptr && im->GetMouse() != nullptr)
             im->GetMouse()->RemoveCallback("farplaneui_minimap");
         g_minimap = nullptr;
+        RestoreAllMaps();
+        for (auto& cached : datCache_)
+            if (cached.second.tex != nullptr)
+                cached.second.tex->Release();
+        datCache_.clear();
         FreeMap();
         if (arrowTex_ != nullptr)
             arrowTex_->Release();
@@ -371,7 +625,8 @@ namespace farplaneui
         if (ctx.device == nullptr || FAILED(ctx.device->CreateTexture(size, size, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &arrowTex_)) || arrowTex_ == nullptr)
             return;
         D3DLOCKED_RECT lr{};
-        if (FAILED(arrowTex_->LockRect(0, &lr, nullptr, 0)))
+        uint8_t* const texBits = LockBits(arrowTex_, lr);
+        if (texBits == nullptr)
         {
             arrowTex_->Release();
             arrowTex_ = nullptr;
@@ -401,7 +656,7 @@ namespace farplaneui
                     const float f = fill / 16.0f, e = edge / 16.0f;
                     const float alpha = std::min(1.0f, f + e * 0.85f);
                     const float lum   = alpha > 0 ? f / alpha : 0.0f; // white fill blended over a dark outline
-                    auto* dst = static_cast<uint8_t*>(lr.pBits) + static_cast<size_t>(cy + y) * static_cast<size_t>(lr.Pitch) + static_cast<size_t>(cx + x) * 4;
+                    auto* dst = texBits + static_cast<size_t>(cy + y) * static_cast<size_t>(lr.Pitch) + static_cast<size_t>(cx + x) * 4;
                     const auto c = static_cast<uint8_t>(24.0f + lum * 231.0f);
                     dst[0] = c, dst[1] = c, dst[2] = c, dst[3] = static_cast<uint8_t>(alpha * 255.0f);
                 }
@@ -409,17 +664,23 @@ namespace farplaneui
         arrowTex_->UnlockRect(0);
     }
 
-    void MinimapModule::Load(IConfigurationManager* cfg, const char* alias)
+    void MinimapModule::Load(host::Config* cfg, const char* alias)
     {
         mod::LoadDock(cfg, alias, "minimap", show_, docked_, locked_, user_);
         zoom_    = std::clamp(cfg->GetFloat(alias, "minimap", "zoom", zoom_), 0.25f, 8.0f);
         enemies_ = cfg->GetBool(alias, "minimap", "enemies", enemies_);
+        party_   = cfg->GetBool(alias, "minimap", "party", party_);
+        npcs_    = cfg->GetBool(alias, "minimap", "npcs", npcs_);
+        allMaps_ = cfg->GetBool(alias, "minimap", "allMaps", allMaps_);
     }
-    void MinimapModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void MinimapModule::Save(host::Config* cfg, const char* alias) const
     {
         mod::SaveDock(cfg, alias, "minimap", show_, docked_, locked_, user_);
         ui::SetF(cfg, alias, "minimap", "zoom", zoom_);
         ui::SetB(cfg, alias, "minimap", "enemies", enemies_);
+        ui::SetB(cfg, alias, "minimap", "party", party_);
+        ui::SetB(cfg, alias, "minimap", "npcs", npcs_);
+        ui::SetB(cfg, alias, "minimap", "allMaps", allMaps_);
     }
     auto MinimapModule::Command(Context& ctx, const std::vector<std::string>& args) -> bool
     {
@@ -440,10 +701,36 @@ namespace farplaneui
             ctx.MarkDirty();
             return true;
         }
+        if (sub == "party")
+        {
+            party_ = args.size() > 1 ? ui::Lower(args[1]) == "on" : !party_;
+            ctx.Print(party_ ? "Minimap: party members shown." : "Minimap: party members hidden.");
+            ctx.MarkDirty();
+            return true;
+        }
+        if (sub == "npcs")
+        {
+            npcs_ = args.size() > 1 ? ui::Lower(args[1]) == "on" : !npcs_;
+            ctx.Print(npcs_ ? "Minimap: NPCs and objects shown." : "Minimap: NPCs and objects hidden.");
+            ctx.MarkDirty();
+            return true;
+        }
         if (sub == "reload")
         {
             curZone_ = 0xFFFFFFFFu;
             ctx.Print("Minimap: map will reload.");
+            return true;
+        }
+        if (sub == "allmaps")
+        {
+            allMaps_ = args.size() > 1 ? ui::Lower(args[1]) == "on" : !allMaps_;
+            ctx.Print(allMaps_ ? "Minimap: all maps on - /map opens every zone's map without its key item." : "Minimap: all maps off - /map needs the key item again.");
+            ctx.MarkDirty();
+            return true;
+        }
+        if (sub == "audit")
+        {
+            Audit(ctx);
             return true;
         }
         if (sub == "debug")
@@ -470,7 +757,7 @@ namespace farplaneui
                 ::fprintf(log, "player x %.2f y %.2f z %.2f, game floor now %d\r\n", static_cast<double>(x), static_cast<double>(y), static_cast<double>(z),
                     CurrentFloor(x, y, z));
                 MapEntry e{};
-                for (uint32_t i = 0; i < kMaxEntries && ReadEntry(i, e); ++i)
+                for (uint32_t i = 0; i < entries_ && ReadEntry(i, e); ++i)
                 {
                     if (e.zone != curZone_)
                         continue;
@@ -489,23 +776,56 @@ namespace farplaneui
             }
             return true;
         }
-        ctx.Print("/fpui minimap [show|hide|dock|undock|lock|unlock] | zoom <0.25-8> | enemies [on|off] | reload | debug");
+        ctx.Print("/fpui minimap [show|hide|dock|undock|lock|unlock] | zoom <0.25-8> | enemies [on|off] | party [on|off] | npcs [on|off] | allmaps [on|off] | reload | debug | audit");
         return true;
     }
-    void MinimapModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void MinimapModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         mod::DockSettings(g, ctx, show_, docked_, locked_);
         bool ch = g.Slider("Zoom", "Map magnification. Tip: hold Ctrl and scroll the mouse wheel over the minimap to zoom in and out.", zoom_, 0.25f, 8.0f, "%.2f");
         ch |= g.Toggle("Show enemies", "Nearby monsters as red dots; your target in gold.", enemies_);
+        ch |= g.Toggle("Show party", "Party members in range as blue dots; alliance members in yellow.", party_);
+        ch |= g.Toggle("Show NPCs and objects", "Things you can interact with (NPCs, doors, ??? points, treasure) as green dots.", npcs_);
+        ch |= g.Toggle("All maps", "The game's /map opens every zone's map, and its map markers, without the map key item (like the allmaps addon). The minimap shows every map either way.", allMaps_);
         if (ch)
             ctx.MarkDirty();
         g.Info("Map", source_.empty() ? (status_.empty() ? "none" : status_.c_str()) : source_.c_str());
         g.Info("Override", "resources\\farplaneui\\maps\\<zone>_<floor>.png (same layout as the game map)");
     }
 
-    void MinimapModule::Render(Context& ctx, IGuiManager* gui)
+    namespace
     {
+        // Zone entities that are neither players nor monsters (index < 0x400, spawn flags without 0x01 / 0x10):
+        // NPCs, doors, ??? points, treasure. Scanned twice a second; whether each can be targeted right
+        // now (the game's own render flags) is checked when it is drawn.
+        auto Interactables(Context& ctx, host::Entity* ent) -> const std::vector<uint16_t>&
+        {
+            static std::vector<uint16_t> list;
+            static ULONGLONG scannedAt = 0;
+            const ULONGLONG now = ::GetTickCount64();
+            if (now - scannedAt < 500)
+                return list;
+            scannedAt = now;
+            list.clear();
+            (void)ctx;
+            for (uint32_t i = 1; i < 0x400; ++i)
+            {
+                if (ent->GetRawEntity(i) == nullptr || (ent->GetSpawnFlags(i) & 0x11u) != 0)
+                    continue;
+                const char* name = ent->GetName(i);
+                if (name != nullptr && name[0] != '\0')
+                    list.push_back(static_cast<uint16_t>(i));
+            }
+            return list;
+        }
+        // Targetable right now: rendered (0x200) and not hidden (0x4000), the check the target modules use.
+        auto Targetable(host::Entity* ent, uint32_t i) -> bool { return ent->GetRawEntity(i) != nullptr && rendered::IsRendered(ent->GetRenderFlags0(i)); }
+    } // namespace
+
+    void MinimapModule::Render(Context& ctx, host::Gui* gui)
+    {
+        ApplyAllMaps(ctx); // for the game's /map, so also while the minimap is hidden
         if (!show_)
             return;
         mapRect_ = Rect{}; // set again below while the map is drawn
@@ -522,13 +842,53 @@ namespace farplaneui
         const float yaw = ent->GetLocalPositionYaw(idx);
 
         // Re-evaluate the floor twice a second; reload the map on zone/floor change.
+        // Not while zoning, and a zone whose page did not load is tried again every 2 s (10 times): the load made while
+        // zoning in could fail, and nothing retried it, so the minimap stayed blank until /fpui minimap reload
+        // (Promyvion - Dem, user, 2026-11-07).
         const ULONGLONG now = ::GetTickCount64();
-        if (zone != 0 && (zone != curZone_ || now - lastFloorCheck_ > 500))
+        if (zone != 0 && !mod::Zoning(ctx) && (zone != curZone_ || now - lastFloorCheck_ > 500))
         {
             lastFloorCheck_     = now;
             const int32_t floor = CurrentFloor(x, y, z);
-            if (zone != curZone_ || (floor >= 0 && floor != curFloor_))
+            if (zone != curZone_)
+            {
+                floorSeen_  = floor;
+                floorSeenN_ = 0;
                 SelectMap(ctx, zone, floor);
+                mapRetries_ = 0;
+                mapRetryAt_ = now + 2000;
+            }
+            else if (floor >= 0 && floor != curFloor_)
+            {
+                // A floor blip used to reload the DAT on the first sample. Wait for a second check (~1 s).
+                if (floor == floorSeen_)
+                    ++floorSeenN_;
+                else
+                {
+                    floorSeen_  = floor;
+                    floorSeenN_ = 1;
+                }
+                if (floorSeenN_ >= 2)
+                {
+                    floorSeenN_ = 0;
+                    SelectMap(ctx, zone, floor);
+                    mapRetries_ = 0;
+                    mapRetryAt_ = now + 2000;
+                }
+            }
+            else if (hasEntry_ && tex_ == nullptr && mapRetries_ < 10 && now >= mapRetryAt_)
+            {
+                floorSeen_  = floor;
+                floorSeenN_ = 0;
+                ++mapRetries_;
+                mapRetryAt_ = now + 2000;
+                SelectMap(ctx, zone, curFloor_);
+            }
+            else
+            {
+                floorSeen_  = floor;
+                floorSeenN_ = 0;
+            }
         }
 
         // No panel border: the ornate minimap frame is the only frame.
@@ -542,6 +902,7 @@ namespace farplaneui
             // Art kit minimap_frame (160x160, transparent map window 14..145): map goes under it.
             UINT fw = 0, fh = 0;
             IDirect3DTexture8* frame = ember::On() ? nullptr : ctx.Art("minimap_frame", &fw, &fh); // Ember: rounded edge instead
+            IDirect3DTexture8* plate = ember::MapPlate(ctx, side); // Metalworks: the map shows through a round hole
             const float inset = frame != nullptr ? side * 14.0f / 160.0f : 0.0f;
             const ImVec2 mapPos(origin.x + inset, origin.y + inset);
             const float mapSide = frame != nullptr ? side * 131.0f / 160.0f : side;
@@ -564,7 +925,7 @@ namespace farplaneui
                 {
                     tw = static_cast<float>(w), th = static_cast<float>(h);
                     const std::string zk = "z" + std::to_string(zone) + "_";
-                    auto* cfg = ctx.core->GetConfigurationManager();
+                    auto* cfg = host::ConfigOf(ctx.core);
                     sc  = cfg->GetFloat(ctx.alias.c_str(), "minimap", (zk + "scale").c_str(), 1.0f);
                     lox = cfg->GetFloat(ctx.alias.c_str(), "minimap", (zk + "ox").c_str(), tw * 0.5f);
                     loy = cfg->GetFloat(ctx.alias.c_str(), "minimap", (zk + "oy").c_str(), th * 0.5f);
@@ -584,14 +945,10 @@ namespace farplaneui
             };
             float px = 0, py = 0;
             toTexel(x, y, px, py);
-            // Map grid square for the clock: 32-texel squares on the 512 map, columns A.., rows 1.. (e.g. H-10).
+            // Map grid square for the clock and compass (e.g. H-10).
             ctx.mapGrid.clear();
             if (gameMap && tw > 0 && th > 0)
-            {
-                const int col = static_cast<int>(std::floor(px * 512.0f / tw / 32.0f)), row = static_cast<int>(std::floor(py * 512.0f / th / 32.0f)) + 1;
-                if (col >= 0 && col < 26 && row >= 1)
-                    ctx.mapGrid = std::string(1, static_cast<char>('A' + col)) + "-" + std::to_string(row);
-            }
+                ctx.mapGrid = mapgrid::Square(px * 512.0f / tw, py * 512.0f / th);
             if (ctx.white != nullptr)
                 ui::ImageAt(gui, ctx.white, mapPos, ImVec2(mapSide, mapSide), ImVec2(0, 0), ImVec2(1, 1), art::navy, 0.6f);
             if (map != nullptr && tw > 0 && th > 0)
@@ -603,38 +960,72 @@ namespace farplaneui
             }
             // Map texels are drawn at `zoom_` screen pixels each, centred on the player.
             const ImVec2 mapCenter(mapPos.x + mapSide * 0.5f, mapPos.y + mapSide * 0.5f);
-            // Nearby monsters (spawn flag 0x10) that the game is rendering and are alive; the current
-            // target is drawn larger in gold.
-            if (enemies_ && ctx.white != nullptr && map != nullptr)
+            // A round dot (resources\farplaneui\dot.png; a square if it's missing) with a dark rim, so it
+            // reads on light and dark map colours alike. Skipped when it falls outside the map window.
+            IDirect3DTexture8* dotTex = ctx.textures->Under(ctx.resourceDir, "", "dot");
+            auto dotAt = [&](float wx, float wy, float d, const Rgba& c) {
+                IDirect3DTexture8* t = dotTex != nullptr ? dotTex : ctx.white;
+                if (t == nullptr)
+                    return;
+                float ex = 0, ey = 0;
+                toTexel(wx, wy, ex, ey);
+                const float sx = mapCenter.x + (ex - px) * zoom_, sy = mapCenter.y + (ey - py) * zoom_;
+                const float r  = d + 2.0f;
+                if (sx - r < mapPos.x || sy - r < mapPos.y || sx + r > mapPos.x + mapSide || sy + r > mapPos.y + mapSide)
+                    return;
+                if (plate != nullptr && !roundmap::DotShows(side, sx - mapCenter.x, sy - mapCenter.y, r * 0.5f))
+                    return;
+                ui::ImageAt(gui, t, ImVec2(sx - r * 0.5f, sy - r * 0.5f), ImVec2(r, r), ImVec2(0, 0), ImVec2(1, 1), Rgba{0.04f, 0.05f, 0.10f, 0.85f});
+                ui::ImageAt(gui, t, ImVec2(sx - d * 0.5f, sy - d * 0.5f), ImVec2(d, d), ImVec2(0, 0), ImVec2(1, 1), c);
+            };
+            // One round size for every role. Color is the role: green for something you can
+            // interact with, red for an enemy, gold for the current target, blue for your party,
+            // yellow for alliance. You are the heading arrow, not a dot.
+            constexpr float kDot = 7.0f;
+            if (npcs_ && map != nullptr)
+                for (const uint16_t i : Interactables(ctx, ent))
+                    if (Targetable(ent, i))
+                        dotAt(ent->GetLocalPositionX(i), ent->GetLocalPositionY(i), kDot, Rgba{0.36f, 0.83f, 0.49f, 1.0f});
+            if (enemies_ && map != nullptr)
             {
                 const uint32_t tgt = mm->GetTarget() != nullptr ? mm->GetTarget()->GetTargetIndex(0) : 0;
                 for (const uint32_t i : mod::NearbyMobs(ctx))
                 {
-                    if (i == idx || ent->GetRawEntity(i) == nullptr || (ent->GetSpawnFlags(i) & 0x10u) == 0 ||
-                        (ent->GetRenderFlags0(i) & 0x4200u) != 0x200u || ent->GetHPPercent(i) == 0)
+                    if (i == idx || !rendered::IsLivingEnemy(ent->GetRawEntity(i) != nullptr, ent->GetSpawnFlags(i), ent->GetRenderFlags0(i), ent->GetHPPercent(i)))
                         continue;
-                    float ex = 0, ey = 0;
-                    toTexel(ent->GetLocalPositionX(i), ent->GetLocalPositionY(i), ex, ey);
-                    const float sx = mapCenter.x + (ex - px) * zoom_, sy = mapCenter.y + (ey - py) * zoom_;
-                    const float d  = i == tgt ? 6.0f : 4.0f;
-                    if (sx - d < mapPos.x || sy - d < mapPos.y || sx + d > mapPos.x + mapSide || sy + d > mapPos.y + mapSide)
-                        continue;
-                    ui::ImageAt(gui, ctx.white, ImVec2(sx - d * 0.5f, sy - d * 0.5f), ImVec2(d, d), ImVec2(0, 0), ImVec2(1, 1),
+                    dotAt(ent->GetLocalPositionX(i), ent->GetLocalPositionY(i), kDot,
                         i == tgt ? art::gold_hi : Rgba{0.86f, 0.22f, 0.18f, 1.0f});
                 }
             }
+            if (party_ && map != nullptr)
+                for (uint32_t slot = 1; slot < 18; ++slot)
+                {
+                    if (party->GetMemberIsActive(slot) == 0 || party->GetMemberZone(slot) != zone)
+                        continue;
+                    const uint32_t ti = party->GetMemberTargetIndex(slot);
+                    if (ti == 0 || ti == idx || ti >= 0x900 || ent->GetRawEntity(ti) == nullptr || !rendered::IsPartyVisible(ent->GetRenderFlags0(ti)))
+                        continue;
+                    dotAt(ent->GetLocalPositionX(ti), ent->GetLocalPositionY(ti), kDot,
+                        slot < 6 ? Rgba{0.31f, 0.64f, 1.0f, 1.0f} : Rgba{0.98f, 0.82f, 0.12f, 1.0f});
+                }
             if (frame != nullptr)
                 ui::ImageAt(gui, frame, origin, ImVec2(side, side), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
             else if (ember::On())
             {
-                // Rounded corners + edge, and the grid square as a chip in the bottom-right corner.
+                // Rounded corners + edge, and the grid square as a chip in the bottom-right corner; or the round map's
+                // plate, and the chip at the bottom of its hole.
                 const auto& t = ember::T();
-                ember::RoundFrame(ctx, gui, origin, ImVec2(side, side));
+                if (plate != nullptr)
+                    ui::ImageAt(gui, plate, origin, ImVec2(side, side), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
+                else
+                    ember::RoundFrame(ctx, gui, origin, ImVec2(side, side));
                 if (!ctx.mapGrid.empty())
                 {
                     gui->PushFont(nullptr, std::max(9.0f, t.S(11)));
                     const ImVec2 cs(std::max(t.S(44), gui->CalcTextSize(ctx.mapGrid.c_str()).x + t.S(14)), std::max(t.S(15), gui->GetTextLineHeight() + 2));
-                    const ImVec2 cp(origin.x + side - cs.x - t.S(6), origin.y + side - cs.y - t.S(6));
+                    const float gap = plate != nullptr ? side * (0.5f - roundmap::kHole) + t.S(6) : t.S(6); // up from the lower edge
+                    const ImVec2 cp(plate != nullptr ? std::floor(origin.x + (side - cs.x) * 0.5f) : origin.x + side - cs.x - t.S(6),
+                        origin.y + side - cs.y - gap);
                     ember::Track(ctx, gui, cp, cs);
                     ember::TextCenter(gui, cp.x + cs.x * 0.5f, cp.y + (cs.y - gui->GetTextLineHeight()) * 0.5f, t.amber, ctx.mapGrid.c_str());
                     gui->PopFont();
@@ -660,24 +1051,33 @@ namespace farplaneui
             gui->Dummy(ImVec2(side, side));
             if (map == nullptr && gui->IsItemHovered())
                 gui->SetTooltip("No map for zone %u: %s. /fpui minimap debug for details.", zone, status_.empty() ? "unknown" : status_.c_str());
-            // Ctrl + mouse wheel zooms (15% a notch; notches come from MouseCallback). Resting the mouse on
+            // Ctrl + mouse wheel zooms (15% a notch; notches come from MouseCallback or the GUI's wheel). Resting the mouse on
             // the map for a moment shows the hint. Both use the map's own rectangle, not ImGui's hover state,
             // so a window overlapping the map doesn't stop them.
-            mapRect_ = Rect{origin.x, origin.y, side, side};
-            if (wheel_ != 0.0f)
-            {
-                zoom_  = std::clamp(zoom_ * std::pow(1.15f, wheel_), 0.25f, 8.0f);
-                wheel_ = 0.0f;
-                ctx.MarkDirty();
-            }
+            mapRect_   = Rect{origin.x, origin.y, side, side};
+            mapRectAt_ = ::GetTickCount();
             const ImVec2 mp = gui->GetIO().MousePos;
             const bool over = mp.x >= origin.x && mp.y >= origin.y && mp.x < origin.x + side && mp.y < origin.y + side;
+            const float guiWheel = over && (::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 ? gui->GetIO().MouseWheel : 0.0f;
+            const float notches  = mapwheel::Notches(wheel_, guiWheel, ::GetTickCount() - wheelAt_);
+            wheel_               = 0.0f;
+            if (notches != 0.0f)
+            {
+                const float next = std::clamp(zoom_ * std::pow(1.15f, notches), 0.25f, 8.0f);
+                if (next != zoom_)
+                {
+                    zoom_ = next;
+                    char buf[16]{};
+                    ::sprintf_s(buf, "%.3f", static_cast<double>(zoom_));
+                    ember::rail::WriteKey(ctx.core, ctx.alias.c_str(), "minimap", "zoom", buf);
+                }
+            }
             const double nowS = static_cast<double>(::GetTickCount64()) / 1000.0;
             if (!over || std::abs(mp.x - hoverPos_.x) > 3.0f || std::abs(mp.y - hoverPos_.y) > 3.0f)
                 hoverAt_ = nowS, hoverPos_ = over ? mp : ImVec2(-1, -1);
             if (over && map != nullptr && nowS - hoverAt_ > 0.6)
                 gui->SetTooltip("Ctrl + mouse wheel to zoom (%.2fx)", static_cast<double>(zoom_));
         }
-        mod::EndPanel(p, &user_, docked_, ctx);
+        mod::EndPanel(p, &user_, docked_, ctx, "minimap");
     }
 } // namespace farplaneui

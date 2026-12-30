@@ -187,6 +187,10 @@ namespace farplaneui
         const auto it = notorious_.find(serverId);
         return it != notorious_.end() ? &it->second : nullptr;
     }
+    auto MobDb::NameKey(const char* s) -> std::string
+    {
+        return Key(s);
+    }
     auto MobDb::SameName(const char* a, const char* b) -> bool
     {
         return a != nullptr && b != nullptr && Key(a) == Key(b);

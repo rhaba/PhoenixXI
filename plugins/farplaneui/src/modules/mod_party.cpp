@@ -3,8 +3,13 @@
  */
 #include "common.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include "../actorcast.hpp"
 #include "../ember.hpp"
+#include "../usability/usab_host.hpp"
+#include "../jobline.hpp"
+#include "../hptext.hpp"
 
 #include <unordered_map>
 
@@ -19,15 +24,83 @@ namespace farplaneui
             return id < sizeof(kJobs) / sizeof(kJobs[0]) ? kJobs[id] : "???";
         }
 
+        // Tab keeps the locked target in slot 0. <stpt> does not: the client leaves that slot on
+        // whoever you had targeted and moves a cursor inside the party menu instead.
+        struct Selection
+        {
+            uint32_t index{0};
+            uint32_t serverId{0};
+        };
+        // Ashita's "party" pointer, two reads in. +0x54 is set while the <stpt> menu cursor is up,
+        // and +0x50 is that cursor's party member index (0-based, same index host::Party uses).
+        auto StptMember(host::Core* core) -> int
+        {
+            if (core == nullptr || core->GetPointerManager() == nullptr)
+                return -1;
+            uintptr_t p = core->GetPointerManager()->Get("party");
+            if (p == 0)
+                return -1;
+            p = host::SafeRead<uint32_t>(p, 0u);
+            if (p == 0)
+                return -1;
+            p = host::SafeRead<uint32_t>(p, 0u);
+            if (p == 0)
+                return -1;
+            if (host::SafeRead<uint32_t>(p + 0x54, 0u) == 0)
+                return -1;
+            const unsigned member = host::SafeRead<uint8_t>(p + 0x50, static_cast<uint8_t>(0xFF));
+            return member < 18u ? static_cast<int>(member) : -1;
+        }
+        auto CurrentSelection(host::Core* core, host::Target* tgt, host::Entity* ent, host::Party* party) -> Selection
+        {
+            Selection s;
+            const int stpt = StptMember(core);
+            if (stpt >= 0 && party != nullptr && party->GetMemberIsActive(static_cast<uint32_t>(stpt)) != 0)
+            {
+                s.index    = party->GetMemberTargetIndex(static_cast<uint32_t>(stpt));
+                s.serverId = party->GetMemberServerId(static_cast<uint32_t>(stpt));
+            }
+            else if (tgt != nullptr)
+            {
+                const bool choosing = tgt->GetActionTargetActive() != 0 || tgt->GetIsSubTargetActive() != 0 || tgt->GetWindowSub() != 0;
+                if (choosing)
+                {
+                    s.index    = tgt->GetFocusTargetIndex();
+                    s.serverId = tgt->GetFocusTargetServerId();
+                    if (s.serverId == 0)
+                        s.serverId = tgt->GetActionTargetServerId();
+                    if (s.index == 0 && s.serverId == 0 && tgt->GetWindowSub() != 0)
+                        s.serverId = tgt->GetWindowServerId();
+                }
+                if (s.index == 0 && s.serverId == 0)
+                {
+                    s.index    = tgt->GetTargetIndex(0);
+                    s.serverId = tgt->GetServerId(0);
+                }
+            }
+            if (s.serverId == 0 && ent != nullptr && s.index != 0 && s.index < 2304 && ent->GetRawEntity(s.index) != nullptr)
+                s.serverId = ent->GetServerId(s.index);
+            return s;
+        }
+        auto IsSelected(const Selection& s, uint32_t index, uint32_t serverId) -> bool
+        {
+            if (s.index != 0 && index == s.index)
+                return true;
+            return s.serverId != 0 && serverId != 0 && serverId == s.serverId;
+        }
+
         // Bar using the art kit trough + fill tiles when present; ImGui ProgressBar otherwise.
-        void ArtBar(Context& ctx, IGuiManager* gui, float frac, const char* fillName, const Rgba& fallback, float h, const char* overlay)
+        void ArtBar(Context& ctx, host::Gui* gui, float frac, const char* fillName, const Rgba& fallback, float h, const char* overlay,
+            const Rgba& textColor = art::gold_hi)
         {
             UINT tw = 0, th = 0;
             IDirect3DTexture8* trough = ctx.Art("bar_trough_9slice", &tw, &th);
             IDirect3DTexture8* fill   = ctx.Art(fillName);
             if (trough == nullptr || fill == nullptr)
             {
-                ui::Bar(gui, *ctx.palette, frac, fallback, h, overlay);
+                Palette palette = *ctx.palette;
+                palette.text = textColor;
+                ui::Bar(gui, palette, frac, fallback, h, overlay);
                 return;
             }
             const ImVec2 pos = gui->GetCursorScreenPos();
@@ -42,7 +115,7 @@ namespace farplaneui
                 const ImVec2 ts = gui->CalcTextSize(overlay);
                 const ImVec2 back = gui->GetCursorScreenPos();
                 gui->SetCursorScreenPos(ImVec2(pos.x + w - ts.x - 4, pos.y + (h - ts.y) * 0.5f));
-                gui->TextColored(ToVec4(art::gold_hi), "%s", overlay);
+                gui->TextColored(ToVec4(textColor), "%s", overlay);
                 gui->SetCursorScreenPos(back);
             }
         }
@@ -51,84 +124,137 @@ namespace farplaneui
     namespace
     {
         auto NowSec(void) -> double { return static_cast<double>(::GetTickCount64()) / 1000.0; }
-        auto Fit(IGuiManager* gui, const std::string& text, float maxW) -> std::string
-        {
-            if (maxW <= 0 || gui->CalcTextSize(text.c_str()).x <= maxW)
-                return maxW <= 0 ? std::string() : text;
-            std::string t = text;
-            while (!t.empty() && gui->CalcTextSize((t + "...").c_str()).x > maxW)
-                t.pop_back();
-            return t + "...";
-        }
-    } // namespace
 
-    // Party buffs, read from memory: yourself from IPlayer; others from the party status icons the game
-    // shares (icon low byte + 2 high bits per slot from the bit mask), matched by server id.
-    auto PartyModule::Buffs(Context& ctx, uint32_t slot, uint32_t serverId) -> std::vector<uint16_t>
-    {
-        std::vector<uint16_t> out;
-        if (slot == 0)
+        int gPartyBuffSlots = 8;
+
+        // The game's TP cap: a full TP bar.
+        constexpr float kTpMax = 3000.0f;
+
+        // One modern party row's inputs (the mockup's row): the member as shown, not as read from the game.
+        struct ModernRow
         {
-            for (const auto& b : mod::PlayerBuffs(ctx))
-                out.push_back(b.id);
-            return out;
+            const char* name{""};
+            std::string line; // "RDM 34 / WHM 17", the zone when elsewhere, "Pet"
+            bool leader{false}, selected{false}, faded{false}, hasMp{true}, pet{false};
+            uint32_t hp{0}, mp{0}, tp{0};
+            float hpp{0}, mpp{0};
+        };
+        // Where a drawn modern row put its name and job line: the cast bar and the level sync icon go by these.
+        struct ModernRowGeom
+        {
+            float nameX{0}, nameY{0}, nameH{0}, nameEnd{0}, jobY{0}, barsX{0};
+        };
+
+        auto Faded(Rgba c, float alpha) -> Rgba
+        {
+            c.a *= alpha;
+            return c;
         }
-        auto* party = ctx.core->GetMemoryManager()->GetParty();
-        for (uint32_t i = 0; i < 5; ++i)
+        void FillRect(Context& ctx, host::Gui* gui, float x, float y, float w, float h, const Rgba& c, float alpha)
         {
-            if (party->GetStatusIconsServerId(i) != serverId)
-                continue;
-            const uint8_t* icons = party->GetStatusIcons(i);
-            const uint64_t mask  = party->GetStatusIconsBitMask(i);
-            for (uint32_t j = 0; icons != nullptr && j < 32; ++j)
+            if (ctx.white != nullptr && w > 0 && h > 0)
+                ui::ImageAt(gui, ctx.white, ImVec2(x, y), ImVec2(w, h), ImVec2(0, 0), ImVec2(1, 1), c, alpha);
+        }
+
+        // The supplied gold star, centred down the row's left edge.
+        void DrawLeaderStar(Context& ctx, host::Gui* gui, const ImVec2& a, float rowH, float pad, float size, float alpha)
+        {
+            if (IDirect3DTexture8* st = ember::Tex(ctx, "party_star"); st != nullptr)
+                ui::ImageAt(gui, st, ImVec2(a.x + pad, std::floor(a.y + (rowH - size) * 0.5f)), ImVec2(size, size), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1}, alpha);
+        }
+
+        // HP, MP and TP: a label, then a track with the fill and its value inside, the three centred in the row at its
+        // right. Returns the labels' left edge.
+        auto DrawResourceBars(Context& ctx, host::Gui* gui, const ImVec2& a, const ImVec2& b, float pad, const ModernRow& m, float alpha, float S) -> float
+        {
+            const auto& t = ember::T();
+            const float barsW = std::floor((b.x - a.x) * 0.46f), labelW = std::floor(20 * S);
+            const float bx = b.x - pad - barsW, trackX = bx + labelW, trackW = b.x - pad - trackX;
+            const float bh = std::floor(8 * S), gap = std::floor(3 * S), top = std::floor(a.y + (b.y - a.y - (3 * bh + 2 * gap)) * 0.5f);
+            struct Bar
             {
-                if (icons[j] == 0xFF)
+                const char* label;
+                float frac;
+                const ember::modern::BarFill& fill;
+                char value[24];
+                bool shown;
+            };
+            Bar bars[3] = {{"HP", m.hpp, ember::modern::hpFill, {}, true}, {"MP", m.mpp, ember::modern::mpFill, {}, m.hasMp},
+                {"TP", std::min(1.0f, static_cast<float>(m.tp) / kTpMax), ember::modern::tpFill, {}, true}};
+            // A pet's HP and MP are percents: the game sends no values for pets.
+            if (m.pet)
+            {
+                ::sprintf_s(bars[0].value, "%.0f%%", m.hpp * 100.0f);
+                ::sprintf_s(bars[1].value, "%.0f%%", m.mpp * 100.0f);
+            }
+            else
+            {
+                ::sprintf_s(bars[0].value, "%u", m.hp);
+                ::sprintf_s(bars[1].value, "%u", m.mp);
+            }
+            ::sprintf_s(bars[2].value, "%u", m.tp);
+            const float numPx = std::floor(10 * S);
+            for (int i = 0; i < 3; ++i)
+            {
+                const Bar& r  = bars[i];
+                const float y = top + static_cast<float>(i) * (bh + gap);
+                cfg::PushFont(gui, cfg::Font::Medium, numPx);
+                ember::Text(gui, ImVec2(bx, std::floor(y + (bh - gui->GetTextLineHeight()) * 0.5f)), Faded(t.muted, alpha), r.label);
+                cfg::PopFont(gui);
+                FillRect(ctx, gui, trackX, y, trackW, bh, t.track, alpha);
+                if (!r.shown)
                     continue;
-                out.push_back(static_cast<uint16_t>(icons[j] | (((mask >> (2 * j)) & 3u) << 8)));
+                const float fw = std::floor(trackW * std::clamp(r.frac, 0.0f, 1.0f));
+                FillRect(ctx, gui, trackX, y, fw, bh, r.fill.lo, alpha);
+                FillRect(ctx, gui, trackX, y, fw, std::floor(bh * 0.45f), r.fill.hi, alpha);
+                cfg::PushFont(gui, cfg::Font::Num, numPx);
+                ember::TextRight(gui, trackX + trackW - std::floor(3 * S), std::floor(y + (bh - gui->GetTextLineHeight()) * 0.5f), Faded(t.ivory, alpha), r.value);
+                cfg::PopFont(gui);
             }
+            return bx;
         }
-        return out;
-    }
 
-    // Buff icons flow left from the frame's left edge, one line per member row.
-    void PartyModule::RenderBuffs(Context& ctx, IGuiManager* gui)
-    {
-        if (!buffs_ || rowsY_.empty())
-            return;
-        gui->SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
-        gui->SetNextWindowSize(ImVec2(ctx.layout.screenW, ctx.layout.screenH), ImGuiCond_Always);
-        gui->SetNextWindowBgAlpha(0.0f);
-        const ImGuiWindowFlags f = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
-                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus |
-                                   ImGuiWindowFlags_NoBackground;
-        if (gui->Begin("##fpui_party_buffs", nullptr, f))
+        // The name over the job line, from nameX, clipped short of the bars at barsX.
+        auto DrawNameBlock(host::Gui* gui, const ImVec2& a, const ImVec2& b, float nameX, float barsX, const ModernRow& m, float alpha, float S) -> ModernRowGeom
         {
-            // Ember: into the free space between the DPS column and the party (WIRING.md: party.x - 14 leftwards).
-            const bool em     = ember::On();
-            const auto& t     = ember::T();
-            const float size  = em ? t.S(t.buffSize) : 16.0f, step = size + (em ? t.S(t.buffGap) : 2.0f);
-            const float room  = em ? panelX_ - t.S(14) - (ctx.layout.dps.x + ctx.layout.dps.w + t.S(t.gap)) : 16 * step;
-            const size_t cap  = static_cast<size_t>(std::clamp(std::floor((room + (step - size)) / step), 0.0f, 16.0f));
-            for (const auto& r : rowsY_)
-            {
-                const auto ids = Buffs(ctx, r.slot, r.serverId);
-                float x = panelX_ - (em ? t.S(14) : 6.0f) - size;
-                for (size_t i = 0; i < ids.size() && i < cap; ++i, x -= step)
-                    if (IDirect3DTexture8* ic = mod::StatusIcon(ctx, ids[i]); ic != nullptr)
-                        ui::ImageAt(gui, ic, ImVec2(x, r.y + (em ? t.S(6) : 2.0f)), ImVec2(size, size), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
-            }
+            const auto& t = ember::T();
+            ModernRowGeom g;
+            g.nameX = nameX, g.barsX = barsX;
+            gui->PushClipRect(ImVec2(nameX, a.y), ImVec2(barsX - std::floor(4 * S), b.y), true);
+            cfg::PushFont(gui, cfg::Font::SemiBold, std::floor(13 * S));
+            g.nameH = gui->GetTextLineHeight();
+            const float lineH = std::floor(11 * S);
+            g.nameY   = std::floor(a.y + (b.y - a.y - (g.nameH + lineH)) * 0.5f);
+            g.nameEnd = nameX + gui->CalcTextSize(m.name).x;
+            ember::Text(gui, ImVec2(nameX, g.nameY), Faded(t.ivory, alpha), m.name);
+            cfg::PopFont(gui);
+            g.jobY = g.nameY + g.nameH;
+            cfg::PushFont(gui, cfg::Font::Body, lineH);
+            ember::Text(gui, ImVec2(nameX, g.jobY), Faded(t.muted, alpha), m.line.c_str());
+            cfg::PopFont(gui);
+            gui->PopClipRect();
+            return g;
         }
-        gui->Dummy(ImVec2(0, 0)); // ImGui 1.92: an item must follow any SetCursorScreenPos before End
-        gui->End();
-    }
 
-    // ------------------------------------------------------------------------------------------
-    // Ember Dock party (v2, incoming/ember_dock2 WIRING.md B1-B8): six rows; name + job, HP pill with
-    // value / percent inside, thin MP and TP bars. Each member's effects run in one line through the
-    // buff lane to the left (RenderFxLane). Click a row to target the member.
-    // ------------------------------------------------------------------------------------------
-    namespace
-    {
+        // One modern party row (the mockup's): the leader's star | name over the job line | HP, MP and TP bars. A member
+        // out of range draws at half strength; dividerBelow rules off the next row. S scales what is in the row.
+        auto DrawModernRow(Context& ctx, host::Gui* gui, const ImVec2& a, const ImVec2& b, const ModernRow& m, bool dividerBelow, float S) -> ModernRowGeom
+        {
+            const auto& t     = ember::T();
+            const float alpha = m.faded ? 0.5f : 1.0f;
+            const float pad = std::floor(6 * S), star = std::floor(14 * S);
+            if (m.selected)
+                FillRect(ctx, gui, a.x, a.y, b.x - a.x, b.y - a.y - 1, t.selected, 0.16f);
+            if (dividerBelow)
+                FillRect(ctx, gui, a.x + pad, b.y - 1, b.x - a.x - 2 * pad, 1, t.amber, 0.22f);
+            if (m.leader)
+                DrawLeaderStar(ctx, gui, a, b.y - a.y, pad, star, alpha);
+            const float barsX = DrawResourceBars(ctx, gui, a, b, pad, m, alpha, S);
+            return DrawNameBlock(gui, a, b, a.x + pad + star + std::floor(6 * S), barsX, m, alpha, S);
+        }
+        int gPartyRows      = 1;
+        bool gPartyFramed   = true; // shown and docked: the Modern layout gives it its own frame
+
         // Debuffs: the standard status ids (bad states 1-31, elemental DoTs / stat downs 128-149, and
         // the common enfeebles above). Priorities per WIRING.md B3 - its ids were written from memory;
         // these are the usual FFXI status ids, still to be checked in game.
@@ -144,6 +270,70 @@ namespace farplaneui
                 return false;
             }
         }
+    } // namespace
+
+    void PartyModule::NoteBuffSlots(void) const
+    {
+        const int n = std::clamp(buffShown_, 0, 16);
+        gPartyBuffSlots = (buffs_ && n > 0) ? n : 0;
+    }
+
+    auto PartyModule::BuffSlots(void) -> int
+    {
+        return gPartyBuffSlots;
+    }
+
+    auto PartyModule::Rows(void) -> int
+    {
+        return gPartyRows;
+    }
+
+    auto PartyModule::Framed(void) -> bool
+    {
+        return gPartyFramed;
+    }
+
+    // Buff icons flow left from the frame's left edge, one line per member row.
+    void PartyModule::RenderBuffs(Context& ctx, host::Gui* gui)
+    {
+        if (!buffs_ || buffShown_ <= 0 || rowsY_.empty())
+            return;
+        gui->SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+        gui->SetNextWindowSize(ImVec2(ctx.layout.screenW, ctx.layout.screenH), ImGuiCond_Always);
+        gui->SetNextWindowBgAlpha(0.0f);
+        const ImGuiWindowFlags f = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                                   ImGuiWindowFlags_NoBackground;
+        if (gui->Begin("##fpui_party_buffs", nullptr, f))
+        {
+            // Ember: into the free space between the DPS column and the party (WIRING.md: party.x - 14 leftwards).
+            const bool em     = ember::On();
+            const auto& t     = ember::T();
+            const float size  = em ? t.S(t.buffSize) : 16.0f, step = size + (em ? t.S(t.buffGap) : 2.0f);
+            const float room  = em ? panelX_ - t.S(14) - (ctx.layout.dps.x + ctx.layout.dps.w + t.S(t.gap)) : 16 * step;
+            const int fit = static_cast<int>(std::floor((room + (step - size)) / step));
+            const int cap  = std::clamp(std::min(buffShown_, fit), 0, 16);
+            for (const auto& r : rowsY_)
+            {
+                auto ids = mod::MemberBuffs(ctx, r.slot, r.serverId);
+                std::stable_partition(ids.begin(), ids.end(), [](uint16_t id) { return IsDebuff(id); });
+                float x = panelX_ - (em ? t.S(14) : 6.0f) - size;
+                for (size_t i = 0; i < ids.size() && static_cast<int>(i) < cap; ++i, x -= step)
+                    if (IDirect3DTexture8* ic = mod::StatusIcon(ctx, ids[i]); ic != nullptr)
+                        ui::ImageAt(gui, ic, ImVec2(x, r.y + (em ? t.S(6) : 2.0f)), ImVec2(size, size), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
+            }
+        }
+        gui->Dummy(ImVec2(0, 0)); // ImGui 1.92: an item must follow any SetCursorScreenPos before End
+        gui->End();
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Ember party rows (PARTY_FIX.md): one DrawPartyRow per member. HP is a full-width bar with the
+    // number and percent inside it. MP and TP are half-width bars on the next line. Icons sit in the
+    // reserved lane to the left of the name. Click a row to target the member.
+    // ------------------------------------------------------------------------------------------
+    namespace
+    {
         auto Prio(uint16_t id, bool debuff) -> uint8_t
         {
             switch (id)
@@ -189,19 +379,40 @@ namespace farplaneui
         struct LineFit
         {
             float size;
-            int collapsed; // buffs folded into +N
+            int showDebuff; // nearest the name
+            int showBuff;
+            int collapsed; // effects folded into +N (buffs and debuffs)
         };
-        auto FitLine(int nBuffs, int nDebuffs, float laneW, const ember::Theme& t) -> LineFit
+        auto FitLine(int nBuffs, int nDebuffs, float laneW, const ember::Theme& t, int cap) -> LineFit
         {
-            const int n   = nBuffs + nDebuffs;
-            const float g = t.S(t.iconGap);
-            for (const float sz : {t.S(t.iconSize), t.S(t.iconCompact)})
-                if (n <= static_cast<int>((laneW + g) / (sz + g)))
-                    return {sz, 0};
+            nBuffs   = std::max(0, nBuffs);
+            nDebuffs = std::max(0, nDebuffs);
+            const int n     = nBuffs + nDebuffs;
+            const float g   = t.S(t.iconGap);
+            const int limit = std::clamp(cap, 0, 16);
+            const float full = t.S(t.iconSize);
+            if (limit <= 0 || n <= 0 || laneW < 1.0f)
+                return {full, 0, 0, n};
+            auto roomFor = [&](float sz) -> int {
+                const float step = sz + g;
+                if (step <= 0.0f)
+                    return 0;
+                return std::max(0, static_cast<int>((laneW + g) / step));
+            };
+            for (const float sz : {full, t.S(t.iconCompact)})
+            {
+                const int room = std::min(limit, roomFor(sz));
+                if (n <= room)
+                    return {sz, nDebuffs, nBuffs, 0};
+            }
             const float sz = t.S(t.iconCompact), pillW = sz + t.S(t.overflowExtra);
-            const int slots = std::max(0, static_cast<int>((laneW - pillW) / (sz + g)));
-            const int keep  = std::max(0, slots - nDebuffs); // debuffs always stay
-            return {sz, std::max(0, nBuffs - keep)};
+            int byWidth = 0;
+            if (laneW > pillW && (sz + g) > 0.0f)
+                byWidth = std::max(0, static_cast<int>((laneW - pillW) / (sz + g)));
+            const int show    = std::min(byWidth, std::max(0, limit - 1));
+            const int showDeb = std::min(nDebuffs, show);
+            const int showBuff = std::min(nBuffs, show - showDeb);
+            return {sz, showDeb, showBuff, n - showDeb - showBuff};
         }
         // Demo lines (/fpui fxdemo): 4, 17, 6, 13, 35 and 4 effects, like the mockup.
         auto DemoFx(int member, double now) -> MemberFx
@@ -230,7 +441,7 @@ namespace farplaneui
         }
     // One effect: rounded tile (red base + edge for debuffs), the status icon, a countdown line under
     // it; expiring effects (and Doom) pulse with a glow.
-    void DrawFx(Context& ctx, IGuiManager* gui, const ImVec2& p, float sz, const Fx& e, double now)
+    void DrawFx(Context& ctx, host::Gui* gui, const ImVec2& p, float sz, const Fx& e, double now)
     {
         const auto& t = ember::T();
         const float r = std::max(t.S(3), sz * 0.28f), frac = e.Frac();
@@ -254,16 +465,12 @@ namespace farplaneui
     }
     } // namespace
 
-    // Party rows (incoming ember_dock_wiring (4) WIRING.md P1-P7): name block, then HP and MP pills with their
-    // current values and a thin TP line; no MP pill for jobs without MP (a taller HP pill instead). HP colour by
-    // health, a ghost chunk after damage, TP number + glow at 1000+, out-of-range / other-zone members faded,
-    // the current target outlined. Bars go through the Bar Style setting when it styles meters, else the Ember pill.
-    void PartyModule::RenderEmber(Context& ctx, IGuiManager* gui)
+    // Docked party list. Row height is the party window divided by six. Other-zone members show no bars.
+    void PartyModule::RenderEmber(Context& ctx, host::Gui* gui)
     {
         auto* mm    = ctx.core->GetMemoryManager();
         auto* party = mm->GetParty();
         auto* ent   = mm->GetEntity();
-        const auto& t = ember::T();
         struct M
         {
             uint32_t slot, serverId;
@@ -273,14 +480,45 @@ namespace farplaneui
             bool hasMp, otherZone, faded, target;
             bool leader{false}, sync{false}; // party leader (flag 0x04 / leader id), level sync target (flag 0x100)
             bool pet{false};                 // your pet's row (HP / MP are percents: the game sends no values for pets)
+            uint16_t zone{0};                // the zone they're in
         };
-        // Jobs with MP (main or sub): WHM BLM RDM PLD DRK SMN BLU SCH GEO RUN.
-        auto mpJob = [](uint8_t j) { return j == 3 || j == 4 || j == 5 || j == 7 || j == 8 || j == 15 || j == 16 || j == 20 || j == 21 || j == 22; };
+        // Jobs with MP (main or sub). No-MP jobs are WAR MNK THF BST RNG SAM NIN DRG COR PUP DNC.
+        // BRD is included. A subjob with MP (NIN/RDM) still shows the MP block.
+        auto mpJob = [](uint8_t j) {
+            switch (j)
+            {
+            case 3: case 4: case 5: case 7: case 8: case 10: case 15: case 16: case 20: case 21: case 22: return true;
+            default: return false;
+            }
+        };
+        // The member as a modern row shows them: spaced job line, the zone when elsewhere, "Pet".
+        auto ToModern = [](const M& m, const char* zone) {
+            ModernRow r;
+            r.name = m.name.c_str();
+            if (m.pet)
+                r.line = "Pet";
+            else if (m.otherZone && zone != nullptr)
+                r.line = zone;
+            else
+                r.line = jobline::Spaced(m.job);
+            r.leader   = m.leader;
+            r.selected = m.target;
+            r.faded    = m.faded;
+            r.hasMp    = m.hasMp;
+            r.pet      = m.pet;
+            r.hp       = m.hp;
+            r.mp       = m.mp;
+            r.tp       = m.tp;
+            r.hpp      = m.hpp;
+            r.mpp      = m.mpp;
+            return r;
+        };
         std::vector<M> ms;
         const bool demo = NowSec() < testUntil_;
+        const Selection sel = demo ? Selection{} : CurrentSelection(ctx.core, mm->GetTarget(), ent, party);
         if (demo)
         {
-            ms = {{0, 1, "Retainer", "NIN8/BRD4", 1310, 0, 1200, 0.82f, 0.0f, false, false, false, false, true, false},
+            ms = {{0, 1, "Retainer", "NIN8/BRD4", 1310, 0, 1200, 0.82f, 0.0f, true, false, false, false, true, false},
                 {9, 2, "Kelz", "WHM7/BLM3", 682, 812, 600, 0.66f, 0.80f, true, false, false, true, false, true},
                 {9, 3, "Eddythegreat", "WAR7/WHM3", 1328, 96, 300, 0.75f, 0.55f, true, false, false, false},
                 {9, 4, "Cypher", "PLD7/WAR3", 354, 220, 2100, 0.24f, 0.95f, true, false, false, false},
@@ -291,10 +529,9 @@ namespace farplaneui
         else
         {
             const uint16_t myZone = party->GetMemberZone(0);
-            auto* tgt = mm->GetTarget();
-            const uint32_t tIdx = tgt != nullptr ? tgt->GetTargetIndex(tgt->GetIsSubTargetActive() != 0 ? 1u : 0u) : 0;
             if (myZone != ghostZone_)
                 ghost_.clear(), mpSeen_.clear(), ghostZone_ = myZone; // reset on zone
+            // Slots 0..5 inclusive. Slot 0 is you. Stopping at 4, or starting at 1, drops someone.
             for (uint32_t i = 0; i < 6; ++i)
             {
                 const char* name = party->GetMemberName(i);
@@ -302,10 +539,13 @@ namespace farplaneui
                     continue;
                 char job[32]{};
                 const uint8_t mj = party->GetMemberMainJob(i), sj = party->GetMemberSubJob(i), sjl = party->GetMemberSubJobLevel(i);
-                if (sj != 0 && sjl != 0)
-                    ::sprintf_s(job, "%s%u/%s%u", JobName(mj), party->GetMemberMainJobLevel(i), JobName(sj), sjl);
-                else
-                    ::sprintf_s(job, "%s%u", JobName(mj), party->GetMemberMainJobLevel(i));
+                if (mj != 0)
+                {
+                    if (sj != 0 && sjl != 0)
+                        ::sprintf_s(job, "%s%u/%s%u", JobName(mj), party->GetMemberMainJobLevel(i), JobName(sj), sjl);
+                    else
+                        ::sprintf_s(job, "%s%u", JobName(mj), party->GetMemberMainJobLevel(i));
+                }
                 const uint32_t sid = party->GetMemberServerId(i), mp = party->GetMemberMP(i);
                 const bool other = party->GetMemberZone(i) != myZone;
                 // Once a member shows MP it keeps showing for the zone (no flicker when drained to 0).
@@ -323,16 +563,17 @@ namespace farplaneui
                 const uint32_t flags = party->GetMemberFlagMask(i);
                 const bool leader    = (flags & 0x04u) != 0 || (sid != 0 && sid == party->GetAlliancePartyLeaderServerId1());
                 ms.push_back({i, sid, name, job, party->GetMemberHP(i), mp, party->GetMemberTP(i), static_cast<float>(party->GetMemberHPPercent(i)) / 100.0f,
-                    static_cast<float>(party->GetMemberMPPercent(i)) / 100.0f, hasMp, other, faded, ti != 0 && ti == tIdx, leader, (flags & 0x100u) != 0});
+                    static_cast<float>(party->GetMemberMPPercent(i)) / 100.0f, hasMp, other, faded, IsSelected(sel, ti, sid), leader, (flags & 0x100u) != 0});
+                ms.back().zone = static_cast<uint16_t>(party->GetMemberZone(i));
             }
         }
-        // Your pet: a row right under yours (name, HP %, MP %, TP; IEntity pet index, IPlayer pet MP / TP).
+        // Your pet: a row right under yours (name, HP %, MP %, TP; host::Entity pet index, host::Player pet MP / TP).
         if (!demo)
         {
             const uint32_t me  = party->GetMemberTargetIndex(0);
             const uint32_t pet = me != 0 && me < 2304 && ent->GetRawEntity(me) != nullptr ? ent->GetPetTargetIndex(me) : 0;
             auto* player       = mm->GetPlayer();
-            if (!petLog_.empty()) // /fpui party petlog: one line per change of what decides the pet row
+            if (petLog_.On()) // /fpui party petlog: one line per change of what decides the pet row
             {
                 const bool raw = pet != 0 && pet < 2304 && ent->GetRawEntity(pet) != nullptr;
                 char b[360]{};
@@ -355,12 +596,7 @@ namespace farplaneui
                 if (line != lastPetLine_)
                 {
                     lastPetLine_ = line;
-                    FILE* f = nullptr;
-                    if (::fopen_s(&f, petLog_.c_str(), "ab") == 0 && f != nullptr)
-                    {
-                        ::fprintf(f, "%llu  %s\r\n", static_cast<unsigned long long>(::GetTickCount64()), line.c_str());
-                        ::fclose(f);
-                    }
+                    petLog_.Write(::GetTickCount64(), line);
                 }
             }
             if (pet != 0 && pet < 2304 && ent->GetRawEntity(pet) != nullptr && ent->GetHPPercent(pet) > 0 && ent->GetName(pet) != nullptr && player != nullptr)
@@ -369,180 +605,139 @@ namespace farplaneui
                 const uint8_t hpp = ent->GetHPPercent(pet), mpp = player->GetPetMPPercent();
                 if (mpp > 0)
                     mpSeen_.insert(sid);
-                auto* tgt = mm->GetTarget();
-                const uint32_t tIdx = tgt != nullptr ? tgt->GetTargetIndex(tgt->GetIsSubTargetActive() != 0 ? 1u : 0u) : 0;
                 M row{99, sid, ent->GetName(pet), "pet", hpp, mpp, player->GetPetTP(), hpp / 100.0f, mpp / 100.0f, mpSeen_.count(sid) != 0, false, false,
-                    tIdx == pet, false, false, true};
+                    IsSelected(sel, pet, sid), false, false, true};
                 ms.insert(ms.empty() ? ms.end() : ms.begin() + 1, row);
             }
         }
         rowsY_.clear();
-        const size_t rowsN = std::max<size_t>(6, ms.size()); // six members plus a pet squeeze to seven rows
-        const float rowH   = ctx.layout.party.h / static_cast<float>(rowsN);
-        // Vertical layout in 1080p px for a 44 px row (40 + 4 gap), squeezed when the dock row is shorter.
-        const float k = std::min(1.0f, rowH / t.S(44.0f));
-        auto V = [&](float v) { return t.S(v) * k; };
-        // HP / MP / TP must keep their own colours: only a style that colours by meaning (Framed with "colour by
-        // meaning") is used here. Pill / Chamfer are ready-made coloured strips (every bar would look the same), so
-        // the party draws its own pill in the meaning colours instead.
-        const bool styled = mod::Bars().meters && mod::Bars().shape == 1 && mod::Bars().tint;
-        const double now  = NowSec();
-        const Rgba ivory = t.ivory, gold = ember::Hex(0xf2c45aff), track = ember::Hex(0x0a0c18c8);
-        // HP colour by health: >= 75% ember, 50-75% amber -> ember, 25-50% bad -> amber, < 25% bad.
-        auto hpColor = [&](float h) -> Rgba {
-            auto lerp = [](const Rgba& a, const Rgba& b, float f) { return Rgba{a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f, 1.0f}; };
-            if (h >= 0.75f)
-                return t.ember;
-            if (h >= 0.50f)
-                return lerp(t.amber, t.ember, (h - 0.50f) / 0.25f);
-            if (h >= 0.25f)
-                return lerp(t.bad, t.amber, (h - 0.25f) / 0.25f);
-            return t.bad;
-        };
-        // One bar: track, ghost (0 .. ghost), fill; through the bar style if it styles meters.
-        auto bar = [&](const ImVec2& pos, const ImVec2& size, float frac, float ghost, const Rgba& col, float a) {
-            frac = std::clamp(frac, 0.0f, 1.0f);
-            if (styled)
-            {
-                mod::DrawBar(ctx, gui, pos, size, frac, col, a, true);
-                if (ghost > frac) // the part just lost, over the track
-                    ember::RoundRect(gui, ImVec2(pos.x + size.x * frac, pos.y), ImVec2(size.x * (ghost - frac), size.y), Rgba{ivory.r, ivory.g, ivory.b, 0.35f * a},
-                        Rgba{0, 0, 0, 0}, 0.0f, 0.0f);
-                return;
-            }
-            ember::RoundRect(gui, pos, size, Rgba{track.r, track.g, track.b, track.a * a}, Rgba{t.edgeDim.r, t.edgeDim.g, t.edgeDim.b, t.edgeDim.a * a}, size.y * 0.5f, 1.0f);
-            if (ghost > frac)
-                ember::Bar(ctx, gui, pos, size, ghost, Rgba{ivory.r, ivory.g, ivory.b, 0.35f}, ember::TrackKind::None, a);
-            if (frac > 0.0f)
-                ember::Bar(ctx, gui, pos, size, frac, col, ember::TrackKind::None, a);
-        };
-
+        // Row height comes from the party window divided by six. Same height with fewer
+        // members; the empty space stays at the bottom. Do not stretch rows to fill it.
+        const float S = ctx.layout.screenH > 0.0f ? ctx.layout.screenH / 1080.0f : 1.0f;
+        const double now = NowSec();
         auto p = mod::BeginPanel(ctx, gui, "##fpui_party", nullptr, docked_, ctx.layout.party, user_, locked_, 0.0f, false, ImGuiWindowFlags_NoScrollWithMouse);
         if (p.open)
         {
             const ImVec2 o = gui->GetWindowPos();
-            const float w = ctx.layout.party.w;
+            const float w  = gui->GetWindowSize().x > 1.0f ? gui->GetWindowSize().x : ctx.layout.party.w;
+            const float h  = gui->GetWindowSize().y > 1.0f ? gui->GetWindowSize().y : ctx.layout.party.h;
+            // In its own frame (the Modern layout): fixed rows under a title, or the Modern theme's "PARTY (n/6)" tab. Otherwise
+            // six rows fill the panel.
+            const auto* frame = docked_ && ctx.layout.partyFrame.w > 0.0f ? &ember::T().partyFrame : nullptr;
+            const bool mockup = frame != nullptr && ember::T().mockupRows;
+            auto area         = ember::style::LayoutPartyArea(o, ImVec2(o.x + w, o.y + h), S);
+            if (frame != nullptr)
+                area.rowH = ctx.layout.partyRowH, area.padY = 0.0f;
+            const float rowH = area.rowH;
+            // Ember's row in a frame is enlarged evenly to the frame's row height. In the dock only its height follows the dock's.
+            const float rowScale = frame != nullptr ? rowH / ember::style::partyRow::height : S;
+            // The same for the mockup's rows: 1 at the frame's own row height, more or less at another UI scale.
+            const float mockupScale = mockup ? S * rowH / std::floor(ember::T().S(frame->rowH)) : S;
             panelX_ = o.x;
-            const float nameW = t.S(130.0f);
-            const float bx = o.x + nameW;
-            gui->PushFont(nullptr, std::max(9.0f, t.S(11)));
-            const float numW = gui->CalcTextSize("99999").x + t.S(6);
-            gui->PopFont();
-            const float bw = std::max(t.S(60.0f), std::min(t.S(230.0f), w - nameW - numW));
-            for (size_t i = 0; i < ms.size() && i < rowsN; ++i)
+            // Members keep a row ahead of the pet. A full party of six plus a pet would
+            // otherwise push the last member past the bottom of the module.
+            std::vector<size_t> draw;
+            draw.reserve(ms.size());
+            size_t petAt = ms.size();
+            for (size_t i = 0; i < ms.size(); ++i)
             {
-                const M& m    = ms[i];
-                const float y = o.y + rowH * static_cast<float>(i);
-                const float c = y + std::max(0.0f, (rowH - V(40.0f)) * 0.5f); // row content top
-                const float a = m.faded ? 0.40f : 1.0f;
-                if (!m.pet) // the buff lane lines up with party members only
-                    rowsY_.push_back({m.slot, m.serverId, y, rowH});
-                if (i > 0 && ctx.white != nullptr)
-                    ui::ImageAt(gui, ctx.white, ImVec2(o.x, y), ImVec2(w, 1), ImVec2(0, 0), ImVec2(1, 1), t.rowSep);
-                // Current target: soft outline behind name + bars, and a chevron left of the name.
-                if (m.target)
+                if (ms[i].pet)
+                    petAt = i;
+                else
+                    draw.push_back(i);
+            }
+            if (petAt < ms.size() && draw.size() < static_cast<size_t>(ember::style::partyRow::membersMax))
+                draw.insert(draw.begin() + (draw.empty() ? 0 : 1), petAt);
+            if (draw.size() > static_cast<size_t>(ember::style::partyRow::membersMax))
+                draw.resize(static_cast<size_t>(ember::style::partyRow::membersMax));
+            gPartyRows = std::max(1, static_cast<int>(draw.size()));
+            if (frame != nullptr)
+            {
+                // The frame was sized from last frame's count: a member who just joined waits a frame for their row.
+                const auto fits = static_cast<size_t>(std::max(1.0f, std::floor(ctx.layout.party.h / rowH + 0.5f)));
+                if (draw.size() > fits)
+                    draw.resize(fits);
+                const Rect& fr = ctx.layout.partyFrame;
+                const float cx = std::floor(fr.x + fr.w * 0.5f);
+                if (mockup)
                 {
-                    ember::RoundRect(gui, ImVec2(o.x - t.S(4), c - V(2)), ImVec2(nameW + bw + numW + t.S(6), V(40)), ember::Hex(0xe6b47912), ember::Hex(0xe6b47978),
-                        t.S(8), 1.0f);
-                    const float cy = c + V(10), cx = o.x - t.S(12);
-                    for (int s = 0; s < 6; ++s) // 7 x 12 chevron from stacked strips
-                    {
-                        const float f = static_cast<float>(s) / 5.0f;
-                        ui::ImageAt(gui, ctx.white, ImVec2(cx + t.S(7) * f, cy - t.S(6) * (1 - f)), ImVec2(t.S(1.5f), t.S(12) * (1 - f) + t.S(1)), ImVec2(0, 0), ImVec2(1, 1),
-                            t.amber, a);
-                    }
-                }
-                // Name block: name (13 bold), job line (10 muted); "out of range" / zone tag after the name.
-                gui->PushFont(nullptr, std::max(11.0f, t.S(13)));
-                // Leader star and level sync arrows after the name (16 px, 5 px gap; leader first).
-                const float isz  = t.S(16.0f) * std::max(0.75f, k);
-                const int icons  = (m.leader ? 1 : 0) + (m.sync ? 1 : 0);
-                const std::string nm = Fit(gui, m.name, nameW - t.S(8) - static_cast<float>(icons) * (isz + t.S(5)));
-                const float nameY = c + V(4) - t.S(2);
-                const float nx    = o.x + (m.pet ? t.S(12) : 0.0f); // the pet's name sits indented under yours
-                ember::Text(gui, ImVec2(nx, nameY), Rgba{ivory.r, ivory.g, ivory.b, a}, nm.c_str());
-                float ix = nx + gui->CalcTextSize(nm.c_str()).x + t.S(5);
-                const float iy = nameY + (gui->GetTextLineHeight() - isz) * 0.5f;
-                gui->PopFont();
-                for (const char* file : {m.leader ? "leader" : nullptr, m.sync ? "sync" : nullptr})
-                {
-                    if (file == nullptr)
-                        continue;
-                    if (IDirect3DTexture8* tex = ctx.textures->File(ctx.resourceDir + "ember_dock\\icons\\" + file + ".png"); tex != nullptr)
-                        ui::ImageAt(gui, tex, ImVec2(ix, iy), ImVec2(isz, isz), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1}, a);
-                    ix += isz + t.S(5);
-                }
-                gui->PushFont(nullptr, std::max(9.0f, t.S(10)));
-                ember::Text(gui, ImVec2(nx, c + V(22)), Rgba{t.muted.r, t.muted.g, t.muted.b, a}, m.job.c_str());
-                gui->PopFont();
-                if (m.faded)
-                {
-                    gui->PushFont(nullptr, std::max(8.0f, t.S(9)));
-                    ember::Text(gui, ImVec2(bx, c + V(31) + t.S(1)), Rgba{t.dim.r, t.dim.g, t.dim.b, 0.8f}, m.otherZone ? "other zone" : "out of range");
-                    gui->PopFont();
-                }
-                // Ghost chunk: on damage keep the old HP, hold 0.4 s, drain to the current HP over 0.6 s.
-                float ghost = m.hpp;
-                if (!m.otherZone)
-                {
-                    Ghost& g = ghost_[m.serverId];
-                    if (m.hpp < g.last - 0.001f)
-                        g.ghost = std::max(g.ghost, g.last), g.at = now; // new hit: keep the higher ghost, restart the hold
-                    else if (m.hpp > g.last)
-                        g.ghost = m.hpp; // heals snap
-                    g.last = m.hpp;
-                    const double age = now - g.at;
-                    if (age > 1.0 || g.ghost <= m.hpp)
-                        g.ghost = m.hpp;
-                    else if (age > 0.4)
-                        ghost = m.hpp + (g.ghost - m.hpp) * static_cast<float>(1.0 - (age - 0.4) / 0.6);
-                    else
-                        ghost = g.ghost;
-                }
-                const float hp = m.otherZone ? 0.0f : m.hpp;
-                const Rgba hc  = hpColor(m.hpp);
-                // Low HP pulse (0.8 - 1.0 at 1.5 Hz).
-                const float pulse = (!m.otherZone && m.hpp < 0.25f && m.hpp > 0.0f) ? 0.9f + 0.1f * static_cast<float>(std::sin(now * 6.2831853 * 1.5)) : 1.0f;
-                char num[16]{};
-                if (m.hasMp)
-                {
-                    bar(ImVec2(bx, c + V(4)), ImVec2(bw, V(9)), hp, ghost, hc, a * pulse);
-                    bar(ImVec2(bx, c + V(16)), ImVec2(bw, V(9)), m.otherZone ? 0.0f : m.mpp, 0.0f, t.mp, a);
-                    gui->PushFont(nullptr, std::max(9.0f, t.S(11)));
-                    ::sprintf_s(num, m.pet ? "%u%%" : "%u", m.hp);
-                    ember::Text(gui, ImVec2(bx + bw + t.S(6), c + V(4) + (V(9) - gui->GetTextLineHeight()) * 0.5f), Rgba{ivory.r, ivory.g, ivory.b, a}, num);
-                    ::sprintf_s(num, m.pet ? "%u%%" : "%u", m.mp);
-                    ember::Text(gui, ImVec2(bx + bw + t.S(6), c + V(16) + (V(9) - gui->GetTextLineHeight()) * 0.5f), Rgba{t.mp.r, t.mp.g, t.mp.b, a}, num);
-                    gui->PopFont();
+                    char tab[24]{};
+                    ::sprintf_s(tab, "PARTY (%d/%d)", static_cast<int>(std::count_if(ms.begin(), ms.end(), [](const M& x) { return !x.pet; })),
+                        ember::style::partyRow::membersMax);
+                    ember::PartyTab(ctx, gui, cx, fr.y - std::floor(ember::T().S(ember::modern::tabRise)), tab);
                 }
                 else
                 {
-                    bar(ImVec2(bx, c + V(8)), ImVec2(bw, V(21)), hp, ghost, hc, a * pulse);
-                    gui->PushFont(nullptr, std::max(10.0f, t.S(12)));
-                    ::sprintf_s(num, m.pet ? "%u%%" : "%u", m.hp);
-                    ember::Text(gui, ImVec2(bx + bw + t.S(6), c + V(8) + (V(21) - gui->GetTextLineHeight()) * 0.5f), Rgba{ivory.r, ivory.g, ivory.b, a}, num);
-                    gui->PopFont();
+                    // Between the tiles and the rows, so outside this window's clip.
+                    const float under = ember::TileBandBottom(ember::kArtEdge, ember::T().scale);
+                    gui->PushClipRect(ImVec2(fr.x, fr.y), ImVec2(fr.x + fr.w, fr.y + fr.h), false);
+                    cfg::PushFont(gui, cfg::Font::Title, std::floor(ember::T().S(15)));
+                    ember::TextCenter(gui, cx, std::floor(fr.y + (under + ember::T().S(frame->rowTop) - gui->GetTextLineHeight()) * 0.5f), ember::T().amber, "Party");
+                    cfg::PopFont(gui);
+                    gui->PopClipRect();
                 }
-                // TP: thin line, min(tp, 1000) / 1000; at 1000+ gold with a glow and the number.
-                if (!m.otherZone)
-                {
-                    const bool full = m.tp >= 1000;
-                    const float tf  = std::min(m.tp, 1000u) / 1000.0f;
-                    if (full)
-                        ember::Bar(ctx, gui, ImVec2(bx - t.S(1.5f), c + V(31) - t.S(1.5f)), ImVec2(bw + t.S(3), V(3) + t.S(3)), 1.0f, Rgba{gold.r, gold.g, gold.b, 0.30f},
-                            ember::TrackKind::None, a);
-                    bar(ImVec2(bx, c + V(31)), ImVec2(bw, std::max(2.0f, V(3))), tf, 0.0f, full ? gold : Rgba{t.amber.r, t.amber.g, t.amber.b, 0.67f}, a);
-                    if (full)
+            }
+            for (size_t n = 0; n < draw.size(); ++n)
+            {
+                const M& m    = ms[draw[n]];
+                const float y = area.RowTop(static_cast<int>(n));
+                const Cast* cast = nullptr;
+                if (castBars_ && !m.pet)
+                    if (auto ci = casts_.find(m.serverId); ci != casts_.end())
                     {
-                        gui->PushFont(nullptr, std::max(8.0f, t.S(10)));
-                        ::sprintf_s(num, "%u", m.tp);
-                        ember::Text(gui, ImVec2(bx + bw + t.S(6), c + V(31) + V(1.5f) - gui->GetTextLineHeight() * 0.5f), Rgba{gold.r, gold.g, gold.b, a}, num);
-                        gui->PopFont();
+                        const Cast& cs = ci->second;
+                        const bool live = cs.state == 0 ? now - cs.start < cs.dur + 1.0
+                                                        : now - cs.endedAt < (cs.state == 1 ? 0.55 : cs.state == 2 ? 1.0 : 0.8);
+                        if (live)
+                            cast = &cs;
                     }
+                const int hpPct = static_cast<int>(m.hpp * 100.0f + 0.5f);
+                const int mpPct = static_cast<int>(m.mpp * 100.0f + 0.5f);
+                ember::style::PartyMemberDraw row;
+                row.name     = m.name.c_str();
+                row.job      = cast != nullptr ? "" : m.job.c_str();
+                row.inZone   = !m.otherZone;
+                row.zone     = m.otherZone && m.zone != 0 ? ctx.core->GetResourceManager()->GetString("zones.names", m.zone) : nullptr;
+                row.selected = m.target;
+                row.leader   = m.leader;
+                row.kind            = ember::style::PartyRowKind::Party;
+                row.reserveBuffLane = false;
+                if (m.pet)
+                {
+                    row.res = ember::style::PartyResourceFrom(hpPct, hpPct, 0, 0, static_cast<int>(m.tp), false);
+                    if (m.hasMp)
+                        row.res.mpFrac = m.mpp;
+                }
+                else
+                    row.res = ember::style::PartyResourceFrom(static_cast<int>(m.hp), hpPct, static_cast<int>(m.mp), mpPct, static_cast<int>(m.tp), m.hasMp);
+                // Either row style reports where its name and job line went: the cast bar and the sync icon follow.
+                float nameX = 0, nameY = 0, nameH = 0, jobY = 0, barsX = 0, syncX = 0;
+                const ImVec2 ra = area.RowA(static_cast<int>(n)), rb = area.RowB(static_cast<int>(n));
+                if (mockup)
+                {
+                    const auto g = DrawModernRow(ctx, gui, ra, rb, ToModern(m, row.zone), n + 1 < draw.size(), mockupScale);
+                    nameX = g.nameX, nameY = g.nameY, nameH = g.nameH, jobY = g.jobY, barsX = g.barsX, syncX = g.nameEnd + std::floor(4 * S);
+                }
+                else
+                {
+                    const auto g = ember::style::DrawPartyRow(gui, ra, rb, row, rowScale, n == 0);
+                    nameX = g.nameX, nameY = g.nameY, nameH = g.namePx, jobY = g.jobY, barsX = g.barX, syncX = g.leaderX;
+                }
+                rowsY_.push_back({m.slot, m.serverId, y, rowH});
+                if (cast != nullptr)
+                    DrawCast(ctx, gui, *cast, nameX, jobY, std::max(20.0f, barsX - nameX - 4.0f), 1.0f, now);
+                if (m.sync)
+                {
+                    const float isz = 14.0f * S;
+                    const float ix  = syncX;
+                    const float iy  = nameY + (nameH - isz) * 0.5f;
+                    if (ix + isz < barsX - 2.0f)
+                        if (IDirect3DTexture8* tex = ctx.textures->File(ctx.resourceDir + "ember_dock\\icons\\sync.png"); tex != nullptr)
+                            ui::ImageAt(gui, tex, ImVec2(ix, iy), ImVec2(isz, isz), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
                 }
                 gui->SetCursorScreenPos(ImVec2(o.x, y));
-                gui->PushID(static_cast<int>(i));
-                if (gui->InvisibleButton("##member", ImVec2(w, std::max(1.0f, rowH - 2))) && !demo)
+                gui->PushID(static_cast<int>(n));
+                if (gui->InvisibleButton("##member", ImVec2(w, std::max(1.0f, rowH - 1.0f))) && !demo)
                     ctx.core->GetChatManager()->QueueCommand(-1, m.pet ? "/ta <pet>" : ("/ta " + m.name).c_str());
                 if (gui->IsItemHovered())
                 {
@@ -554,23 +749,23 @@ namespace farplaneui
                 gui->PopID();
             }
             if (ms.empty())
-                ember::Text(gui, o, t.dim, "No party data.");
+                ember::Text(gui, o, ember::T().dim, "No party data.");
             gui->SetCursorScreenPos(o);
             gui->Dummy(ImVec2(0, 0));
         }
-        mod::EndPanel(p, &user_, docked_, ctx);
-        if (buffs_)
+        mod::EndPanel(p, &user_, docked_, ctx, "party");
+        if (buffs_ && buffShown_ > 0)
             RenderFxLane(ctx, gui, demo);
     }
 
     // One line per member through the buff lane, anchored next to the party and flowing left:
     //   [debuffs] [+N] [lowest-priority buffs ... Haste Refresh Protect Shell] | Name
     // 18 px icons, 14 px when crowded; past that the lowest buffs fold into +N (hover: full list).
-    void PartyModule::RenderFxLane(Context& ctx, IGuiManager* gui, bool demo)
+    void PartyModule::RenderFxLane(Context& ctx, host::Gui* gui, bool demo)
     {
         const auto& t    = ember::T();
         const Rect& lane = ctx.layout.buffLane;
-        if (lane.w <= t.S(t.iconSize) || rowsY_.empty())
+        if (lane.w < 1.0f || rowsY_.empty() || buffShown_ <= 0)
             return;
         const double now = NowSec();
         // Your own effects carry real timers; the longest time seen is taken as the full duration.
@@ -594,13 +789,32 @@ namespace farplaneui
                 continue;
             }
             MemberFx m;
-            for (const uint16_t id : Buffs(ctx, r.slot, r.serverId))
+            // Other members: the game shares their icons but not the time left, so take the party buff timers
+            // (songs, enhancing magic seen cast). Two icons of one buff (two Minuets) take its timers longest first.
+            std::unordered_map<uint16_t, std::vector<std::pair<double, double>>> known;
+            if (r.slot != 0)
+            {
+                for (const auto& b : ctx.partyBuffTimes)
+                    if (b.memberId == r.serverId)
+                        known[b.buff].push_back({b.left, b.total});
+                for (auto& [buff, v] : known)
+                    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            }
+            std::unordered_map<uint16_t, size_t> used;
+            for (const uint16_t id : mod::MemberBuffs(ctx, r.slot, r.serverId))
             {
                 const bool deb = IsDebuff(id);
                 double left = -1, total = 0;
                 if (r.slot == 0)
+                {
                     if (auto it = selfLeft.find(id); it != selfLeft.end())
                         left = it->second, total = fxMax_[id];
+                }
+                else if (auto it = known.find(id); it != known.end() && used[id] < it->second.size())
+                {
+                    const auto& [l, tot] = it->second[used[id]++];
+                    left = l, total = tot;
+                }
                 (deb ? m.debuffs : m.buffs).push_back({id, deb, Prio(id, deb), left, total});
             }
             SortFx(m.buffs);
@@ -608,72 +822,96 @@ namespace farplaneui
             lines.push_back(std::move(m));
         }
 
-        gui->SetNextWindowPos(ImVec2(lane.x, lane.y), ImGuiCond_Always);
-        gui->SetNextWindowSize(ImVec2(lane.w + t.S(t.laneGapRight), lane.h), ImGuiCond_Always);
+        // Panels: your own line can stand apart from the party, where the player put it.
+        size_t selfLine = lines.size();
+        Rect self{};
+        for (size_t i = 0; i < rowsY_.size(); ++i)
+            if (rowsY_[i].slot == 0)
+            {
+                selfLine = i, self = Rect{lane.x, rowsY_[i].y, lane.w, rowsY_[i].h};
+                break;
+            }
+        const bool apart = selfLine < lines.size() && ember::usab::host::LivePanel("self_fx", self, ctx.layout.screenH / 1080.0f, 1.0f, ctx.layout.panels);
+
         const ImGuiWindowFlags f = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus |
                                    ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar;
-        gui->PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         const ImVec2 mouse = gui->GetIO().MousePos;
         int hoverPill = -1;
         ImVec2 pillA, pillB;
+        std::string tipText;
+        bool tip      = false;
+        const float iconGap = t.S(t.iconGap), th = std::max(1.0f, t.S(t.timerH)), tg = t.S(t.timerGap);
+        // Line i's icons, from the right of `at` leftward, centred on its height.
+        auto drawLine = [&](size_t i, const Rect& at) {
+            const auto& m     = lines[i];
+            const LineFit fit = FitLine(static_cast<int>(m.buffs.size()), static_cast<int>(m.debuffs.size()), at.w, t, buffShown_);
+            const float sz    = fit.size;
+            const float y     = at.y + (at.h - sz - tg - th) * 0.5f;
+            float x           = at.x + at.w;
+            auto icon = [&](const Fx& e) {
+                x -= sz;
+                DrawFx(ctx, gui, ImVec2(x, y), sz, e, now);
+                if (mouse.x >= x && mouse.x < x + sz && mouse.y >= y && mouse.y < y + sz + tg + th)
+                {
+                    char b[96]{};
+                    if (e.left >= 0)
+                        ::sprintf_s(b, "%s  %d:%02d", mod::BuffName(ctx, e.id).c_str(), static_cast<int>(e.left) / 60, static_cast<int>(e.left) % 60);
+                    else
+                        ::sprintf_s(b, "%s", mod::BuffName(ctx, e.id).c_str());
+                    tipText = b;
+                    tip     = true;
+                }
+                x -= iconGap;
+            };
+            for (int k = 0; k < fit.showDebuff; ++k)
+                icon(m.debuffs[static_cast<size_t>(k)]);
+            for (int k = 0; k < fit.showBuff; ++k)
+                icon(m.buffs[static_cast<size_t>(k)]);
+            if (fit.collapsed > 0)
+            {
+                const float pw = sz + t.S(t.overflowExtra);
+                x -= pw;
+                const ImVec2 a(x, y), b(x + pw, y + sz);
+                ember::RoundRect(gui, a, ImVec2(pw, sz), t.overflowFill, t.overflowEdge, sz * 0.5f, 1.0f);
+                char n[8]{};
+                ::sprintf_s(n, "+%d", fit.collapsed);
+                gui->PushFont(nullptr, std::max(9.0f, sz * 0.72f));
+                ember::TextCenter(gui, a.x + pw * 0.5f, a.y + (sz - gui->GetTextLineHeight()) * 0.5f, t.overflowText, n);
+                gui->PopFont();
+                if (mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y)
+                    hoverPill = static_cast<int>(i), pillA = a, pillB = b;
+            }
+        };
+
+        gui->PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        gui->SetNextWindowPos(ImVec2(lane.x, lane.y), ImGuiCond_Always);
+        gui->SetNextWindowSize(ImVec2(lane.w + t.S(t.laneGapRight), lane.h), ImGuiCond_Always);
         if (gui->Begin("##fpui_fxlane", nullptr, f))
         {
-            const float g = t.S(t.iconGap), th = std::max(1.0f, t.S(t.timerH)), tg = t.S(t.timerGap);
-            const std::string* tip = nullptr;
-            std::string tipText;
             for (size_t i = 0; i < lines.size(); ++i)
             {
                 const auto& r = rowsY_[i];
-                const auto& m = lines[i];
                 if (i > 0 && ctx.white != nullptr)
                     ui::ImageAt(gui, ctx.white, ImVec2(lane.x, r.y), ImVec2(lane.w + t.S(t.laneGapRight), 1), ImVec2(0, 0), ImVec2(1, 1), t.rowSep);
-                const LineFit fit = FitLine(static_cast<int>(m.buffs.size()), static_cast<int>(m.debuffs.size()), lane.w, t);
-                const float sz = fit.size;
-                const float y  = r.y + (r.h - sz - tg - th) * 0.5f;
-                float x        = lane.x + lane.w;
-                auto icon = [&](const Fx& e) {
-                    x -= sz;
-                    DrawFx(ctx, gui, ImVec2(x, y), sz, e, now);
-                    if (mouse.x >= x && mouse.x < x + sz && mouse.y >= y && mouse.y < y + sz + tg + th)
-                    {
-                        char b[96]{};
-                        if (e.left >= 0)
-                            ::sprintf_s(b, "%s  %d:%02d", mod::BuffName(ctx, e.id).c_str(), static_cast<int>(e.left) / 60, static_cast<int>(e.left) % 60);
-                        else
-                            ::sprintf_s(b, "%s", mod::BuffName(ctx, e.id).c_str());
-                        tipText = b;
-                        tip     = &tipText;
-                    }
-                    x -= g;
-                };
-                const int keep = static_cast<int>(m.buffs.size()) - fit.collapsed;
-                for (int k = 0; k < keep; ++k)
-                    icon(m.buffs[static_cast<size_t>(k)]);
-                if (fit.collapsed > 0)
-                {
-                    const float pw = sz + t.S(t.overflowExtra);
-                    x -= pw;
-                    const ImVec2 a(x, y), b(x + pw, y + sz);
-                    ember::RoundRect(gui, a, ImVec2(pw, sz), t.overflowFill, t.overflowEdge, sz * 0.5f, 1.0f);
-                    char n[8]{};
-                    ::sprintf_s(n, "+%d", fit.collapsed);
-                    gui->PushFont(nullptr, std::max(9.0f, sz * 0.72f));
-                    ember::TextCenter(gui, a.x + pw * 0.5f, a.y + (sz - gui->GetTextLineHeight()) * 0.5f, t.overflowText, n);
-                    gui->PopFont();
-                    if (mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y)
-                        hoverPill = static_cast<int>(i), pillA = a, pillB = b;
-                    x -= g;
-                }
-                for (const auto& e : m.debuffs)
-                    icon(e);
+                if (!(apart && i == selfLine))
+                    drawLine(i, Rect{lane.x, r.y, lane.w, r.h});
             }
-            if (tip != nullptr && hoverPill < 0 && popMember_ < 0)
-                gui->SetTooltip("%s", tip->c_str());
         }
         gui->Dummy(ImVec2(0, 0));
         gui->End();
+        if (apart)
+        {
+            gui->SetNextWindowPos(ImVec2(self.x, self.y), ImGuiCond_Always);
+            gui->SetNextWindowSize(ImVec2(self.w, self.h), ImGuiCond_Always);
+            if (gui->Begin("##fpui_selffx", nullptr, f))
+                drawLine(selfLine, self);
+            gui->Dummy(ImVec2(0, 0));
+            gui->End();
+        }
         gui->PopStyleVar();
+        if (tip && hoverPill < 0 && popMember_ < 0)
+            gui->SetTooltip("%s", tipText.c_str());
 
         // +N popup: opens after 150 ms on the pill, stays while the mouse is on the pill or the popup,
         // closes 200 ms after it leaves.
@@ -715,7 +953,7 @@ namespace farplaneui
         gui->SetNextWindowSize(ImVec2(pw, ph), ImGuiCond_Always);
         gui->PushStyleColor(ImGuiCol_PopupBg, ToVec4(Rgba{t.glass.r, t.glass.g, t.glass.b, 0.96f}));
         gui->PushStyleColor(ImGuiCol_Border, ToVec4(t.edge));
-        gui->PushStyleVar(ImGuiStyleVar_PopupRounding, t.S(10));
+        gui->PushStyleVar(ImGuiStyleVar_PopupRounding, ember::Corner(t.S(10)));
         gui->PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
         gui->PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         if (gui->BeginTooltip())
@@ -735,17 +973,161 @@ namespace farplaneui
         gui->PopStyleColor(2);
     }
 
-    void PartyModule::Load(IConfigurationManager* cfg, const char* alias)
+    namespace
+    {
+        // Spell colour by type (wiring P9): cure / regen / raise, damage, enfeeble, song, ninjutsu, other magic.
+        auto SpellColor(const host::Spell* s) -> Rgba
+        {
+            if (s == nullptr)
+                return ember::Hex(0xf3e9d8ff);
+            switch (s->Skill)
+            {
+            case 33: return ember::Hex(0x7fd6c0ff);      // healing
+            case 32: case 36: return ember::Hex(0xcf733eff); // divine, elemental
+            case 37: return ember::Hex(0xa77be0ff);      // dark (drains, absorbs, bio)
+            case 35: return ember::Hex(0xa77be0ff);      // enfeebling
+            case 40: return ember::Hex(0xe6b479ff);      // singing
+            case 39: return ember::Hex(0xf2c45aff);      // ninjutsu
+            default: return ember::Hex(0xf3e9d8ff);
+            }
+        }
+    } // namespace
+
+    // Party cast bars. Ability flashes stay here: a weapon skill is both an instant flash and a cast
+    // finish, and it must not land as a spell. Spell start, interrupt, and finish go through
+    // actorcast::Classify. Duration and colour stay the party's own (resource cast time / 4, default
+    // 2 s, SpellColor), not the shared cast log's clamped estimate.
+    void PartyModule::IncomingPacket(Context& ctx, const packets::Packet&)
+    {
+        if (!castBars_ || ctx.action == nullptr)
+            return;
+        const action::Packet& p = *ctx.action;
+        const uint32_t actor    = p.actor;
+        auto* party = ctx.core->GetMemoryManager()->GetParty();
+        bool member = false;
+        for (uint32_t i = 0; i < 6 && !member; ++i)
+            member = party->GetMemberIsActive(i) != 0 && party->GetMemberServerId(i) == actor;
+        if (!member)
+            return;
+        const uint32_t category = p.category;
+        auto* res = ctx.core->GetResourceManager();
+        const double now = NowSec();
+        if (category == action::kWeaponSkill || category == action::kJobAbility || category == 14 || category == 15)
+        {
+            host::Ability* ab = res->GetAbilityById(category == action::kWeaponSkill ? p.paramWide : p.paramWide + 0x200);
+            if (ab == nullptr || ab->Name[0] == nullptr || ab->Name[0][0] == '\0')
+                return;
+            Cast& c = casts_[actor];
+            c.name  = ab->Name[0];
+            c.color = ember::Hex(0xf2c45aff);
+            c.state = 3, c.start = now, c.endedAt = now, c.dur = 0.01;
+            return;
+        }
+        const actorcast::Event ev = actorcast::Classify(p);
+        if (ev == actorcast::Event::Interrupted && category == action::kSpellStart)
+        {
+            const auto it = casts_.find(actor);
+            if (it != casts_.end() && it->second.state == 0 && it->second.dur > 0)
+                it->second.state = 2, it->second.endedAt = now;
+            return;
+        }
+        if (ev == actorcast::Event::SpellStart)
+        {
+            host::Spell* s = res->GetSpellById(p.firstAction.param);
+            Cast& c   = casts_[actor];
+            c.name    = s != nullptr && s->Name[0] != nullptr && s->Name[0][0] != '\0' ? s->Name[0] : "Casting";
+            c.color   = SpellColor(s);
+            c.start   = now;
+            c.dur     = s != nullptr && s->CastTime > 0 ? s->CastTime / 4.0 : 2.0; // no Fast Cast: an estimate, the finish ends it
+            c.state   = 0;
+            c.endedAt = 0;
+            return;
+        }
+        if (ev == actorcast::Event::Finished && category == action::kSpellFinish)
+        {
+            host::Spell* s = res->GetSpellById(p.paramWide);
+            Cast& c   = casts_[actor];
+            if (c.state != 0 || c.dur <= 0)
+            {
+                c.name  = s != nullptr && s->Name[0] != nullptr ? s->Name[0] : c.name;
+                c.color = SpellColor(s);
+            }
+            c.state = 1, c.endedAt = now;
+            c.dur   = std::max(c.dur, 0.01);
+        }
+    }
+
+    // One member's cast in place of the job line: name in its colour, time left at the right, a progress line under it.
+    void PartyModule::DrawCast(Context& ctx, host::Gui* gui, const Cast& cs, float x, float y, float w, float a, double now)
+    {
+        const auto& t = ember::T();
+        float frac = 1.0f, alpha = a;
+        Rgba line  = cs.color;
+        std::string label = cs.name, right;
+        const double since = now - cs.endedAt;
+        switch (cs.state)
+        {
+        case 0:
+        {
+            frac = static_cast<float>(std::clamp((now - cs.start) / cs.dur, 0.0, 1.0));
+            char b[16]{};
+            ::sprintf_s(b, "%.1f", std::max(0.0, cs.dur - (now - cs.start)));
+            right = b;
+            break;
+        }
+        case 1: // completed: ivory line + glow 0.25 s, then fade over 0.3 s
+            line = t.ivory;
+            alpha *= since < 0.25 ? 1.0f : static_cast<float>(std::clamp(1.0 - (since - 0.25) / 0.3, 0.0, 1.0));
+            break;
+        case 2: // interrupted: red, held 0.4 s, faded over 0.6 s
+            line  = ember::Hex(0xe5482fff);
+            label = "Interrupted";
+            alpha *= since < 0.4 ? 1.0f : static_cast<float>(std::clamp(1.0 - (since - 0.4) / 0.6, 0.0, 1.0));
+            break;
+        default: // ability / weapon skill: full gold line, faded over 0.8 s
+            alpha *= static_cast<float>(std::clamp(1.0 - since / 0.8, 0.0, 1.0));
+            break;
+        }
+        if (alpha <= 0.01f)
+            return;
+        const Rgba nameCol = cs.state == 2 ? line : cs.color;
+        gui->PushFont(nullptr, std::max(9.0f, t.S(10)));
+        const float textH = gui->GetTextLineHeight();
+        ember::Text(gui, ImVec2(x, y), Rgba{nameCol.r, nameCol.g, nameCol.b, alpha}, label.c_str());
+        if (!right.empty())
+        {
+            gui->PushFont(nullptr, std::max(8.0f, t.S(9)));
+            ember::TextRight(gui, x + w, y + t.S(1), Rgba{t.dim.r, t.dim.g, t.dim.b, alpha}, right.c_str());
+            gui->PopFont();
+        }
+        gui->PopFont();
+        const float ly = y + textH + t.S(1), lh = std::max(2.0f, t.S(3));
+        ember::RoundRect(gui, ImVec2(x, ly), ImVec2(w, lh), Rgba{0.039f, 0.047f, 0.094f, 0.78f * alpha}, Rgba{0, 0, 0, 0}, lh * 0.5f, 0.0f);
+        const bool glow = cs.state == 2 || cs.state == 3 || (cs.state == 1 && since < 0.25);
+        if (glow)
+            ember::RoundRect(gui, ImVec2(x - t.S(1), ly - t.S(1.5f)), ImVec2(w * frac + t.S(2), lh + t.S(3)), Rgba{line.r, line.g, line.b, 0.30f * alpha},
+                Rgba{0, 0, 0, 0}, (lh + t.S(3)) * 0.5f, 0.0f);
+        if (frac > 0.0f)
+            ember::RoundRect(gui, ImVec2(x, ly), ImVec2(std::max(lh, w * frac), lh), Rgba{line.r, line.g, line.b, alpha}, Rgba{0, 0, 0, 0}, lh * 0.5f, 0.0f);
+        (void)ctx;
+    }
+
+    void PartyModule::Load(host::Config* cfg, const char* alias)
     {
         mod::LoadDock(cfg, alias, "party", show_, docked_, locked_, user_);
         buffs_  = cfg->GetBool(alias, "party", "buffs", buffs_);
         footer_ = cfg->GetBool(alias, "party", "footer", footer_);
+        castBars_ = cfg->GetBool(alias, "party", "castBars", castBars_);
+        buffShown_ = std::clamp(cfg->GetInt32(alias, "party", "buffShown", buffShown_), 0, 16);
+        NoteBuffSlots();
     }
-    void PartyModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void PartyModule::Save(host::Config* cfg, const char* alias) const
     {
         mod::SaveDock(cfg, alias, "party", show_, docked_, locked_, user_);
         ui::SetB(cfg, alias, "party", "buffs", buffs_);
         ui::SetB(cfg, alias, "party", "footer", footer_);
+        ui::SetB(cfg, alias, "party", "castBars", castBars_);
+        ui::SetI(cfg, alias, "party", "buffShown", buffShown_);
     }
 
     auto PartyModule::Command(Context& ctx, const std::vector<std::string>& args) -> bool
@@ -758,20 +1140,11 @@ namespace farplaneui
         }
         if (!args.empty() && ui::Lower(args[0]) == "petlog")
         {
-            if (petLog_.empty())
-            {
-                const std::string dir = std::string(ctx.core->GetInstallPath()) + "\\logs";
-                ::CreateDirectoryA(dir.c_str(), nullptr);
-                petLog_ = dir + "\\farplaneui_pet.log";
-                ::DeleteFileA(petLog_.c_str());
+            const bool want = ui::OnOff(args.size() > 1 ? args[1] : std::string(), petLog_.On());
+            if (want && !petLog_.On())
                 lastPetLine_.clear();
-                ctx.Print("Party: logging your pet to " + petLog_ + ". /fpui party petlog again to stop.");
-            }
-            else
-            {
-                ctx.Print("Party: pet log off. Log: " + petLog_);
-                petLog_.clear();
-            }
+            ctx.Print(tracelog::Switch(petLog_, want,
+                tracelog::LogPath(ctx.core->GetInstallPath(), "farplaneui_pet.log"), "Party pet log", "Your pet row's inputs. /fpui party petlog again to stop."));
             return true;
         }
         if (!args.empty() && ui::Lower(args[0]) == "test")
@@ -782,18 +1155,26 @@ namespace farplaneui
         return mod::DockCommand(ctx, "party", args, show_, docked_, locked_);
     }
 
-    void PartyModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void PartyModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         mod::DockSettings(g, ctx, show_, docked_, locked_);
-        bool ch = g.Toggle("Buff icons", "Each member's buffs flowing left of the frame (Ember Dock).", buffs_);
+        bool ch = g.Toggle("Buff icons", "Show buff and debuff icons in the lane beside each name.", buffs_);
+        ch |= g.Slider("Icons beside names", "How many buff and debuff icons sit beside each name. Debuffs stay nearest the name. Extra effects fold into +N. Width past this count goes back to chat. 0 hides the lane.", buffShown_, 0, 16);
         ch |= g.Toggle("Out-of-zone lines", "Members in another zone at the bottom, one line each with their zone (Ember Dock).", footer_);
+        ch |= g.Toggle("Cast bars", "While a member casts, their job line shows the spell (coloured by type), the time left and a progress line; "
+                                    "abilities and weapon skills flash their name. Cast times are the spell's base time (no Fast Cast).", castBars_);
         if (ch)
+        {
+            NoteBuffSlots();
             ctx.MarkDirty();
+        }
     }
 
-    void PartyModule::Render(Context& ctx, IGuiManager* gui)
+    void PartyModule::Render(Context& ctx, host::Gui* gui)
     {
+        NoteBuffSlots();
+        gPartyFramed = show_ && docked_;
         if (!show_)
             return;
         auto* mm    = ctx.core->GetMemoryManager();
@@ -810,7 +1191,9 @@ namespace farplaneui
         auto p = mod::BeginPanel(ctx, gui, "##fpui_party", nullptr, docked_, ctx.layout.party, user_, locked_, 0.85f, true);
         if (p.open)
         {
+            panelX_ = gui->GetWindowPos().x; // the buff icons flow left from here
             const uint16_t myZone = party->GetMemberZone(0);
+            const Selection sel   = CurrentSelection(ctx.core, mm->GetTarget(), mm->GetEntity(), party);
             int shown = 0;
             for (uint32_t i = 0; i < 6; ++i) // your party; alliance parties have their own panels
             {
@@ -820,8 +1203,10 @@ namespace farplaneui
                 if (name == nullptr || name[0] == '\0')
                     continue;
                 ++shown;
+                const bool targeted = IsSelected(sel, party->GetMemberTargetIndex(i), party->GetMemberServerId(i));
+                const ImVec2 rowTop = gui->GetCursorScreenPos();
                 gui->PushID(static_cast<int>(i));
-                gui->TextColored(ToVec4(i == 0 ? art::gold_hi : art::amber), "%s", name);
+                gui->TextColored(ToVec4(targeted || i == 0 ? art::gold_hi : art::amber), "%s", name);
                 gui->SameLine(std::max(110.0f, gui->GetContentRegionAvail().x * 0.55f));
                 const uint8_t mj = party->GetMemberMainJob(i), sj = party->GetMemberSubJob(i);
                 if (sj != 0)
@@ -831,7 +1216,8 @@ namespace farplaneui
                     gui->TextColored(ToVec4(c.muted), "%s%u", JobName(mj), party->GetMemberMainJobLevel(i));
                 if (party->GetMemberZone(i) != myZone)
                 {
-                    gui->TextColored(ToVec4(c.faint), "(other zone)");
+                    const char* zn = party->GetMemberZone(i) != 0 ? ctx.core->GetResourceManager()->GetString("zones.names", party->GetMemberZone(i)) : nullptr;
+                    gui->TextColored(ToVec4(c.faint), "(%s)", zn != nullptr && zn[0] != '\0' ? zn : "other zone");
                 }
                 else
                 {
@@ -840,7 +1226,7 @@ namespace farplaneui
                     const uint32_t tp = party->GetMemberTP(i);
                     char ov[32]{};
                     ::sprintf_s(ov, "%u", party->GetMemberHP(i));
-                    ArtBar(ctx, gui, hp, hp > 0.25f ? "fill_hp_green" : "fill_hp_red", hp > 0.5f ? c.success : c.danger, 12, ov);
+                    ArtBar(ctx, gui, hp, hp > 0.25f ? "fill_hp_green" : "fill_hp_red", hp > 0.5f ? c.success : c.danger, 12, ov, hex(hptext::Color(hp)));
                     ::sprintf_s(ov, "%u", party->GetMemberMP(i));
                     ArtBar(ctx, gui, mp, "fill_mp_blue", art::orb_cyan, 9, "");
                     if (gui->IsItemHovered())
@@ -849,12 +1235,16 @@ namespace farplaneui
                     if (gui->IsItemHovered())
                         gui->SetTooltip("%u TP", tp);
                 }
+                const float rowH = std::max(1.0f, gui->GetCursorScreenPos().y - rowTop.y);
+                rowsY_.push_back({i, party->GetMemberServerId(i), rowTop.y, rowH}); // RenderBuffs lines up with this row
+                if (targeted && ctx.white != nullptr)
+                    ui::ImageAt(gui, ctx.white, rowTop, ImVec2(3.0f, rowH), ImVec2(0, 0), ImVec2(1, 1), art::gold_hi, 1.0f);
                 gui->PopID();
             }
             if (shown == 0)
                 gui->TextDisabled("No party data.");
         }
-        mod::EndPanel(p, &user_, docked_, ctx);
+        mod::EndPanel(p, &user_, docked_, ctx, "party");
         RenderBuffs(ctx, gui);
     }
 } // namespace farplaneui

@@ -1,7 +1,7 @@
 /**
- * Farplane UI - settings persistence through Ashita's IConfigurationManager.
+ * Farplane UI - settings persistence through Ashita's host::Config.
  *
- * File: <Ashita>/config/farplaneui/farplaneui.ini (IConfigurationManager paths are relative to
+ * File: <Ashita>/config/farplaneui/farplaneui.ini (host::Config paths are relative to
  * <Ashita>/config/), section [settings], same key names as the Lua addon.
  */
 
@@ -20,7 +20,7 @@ namespace farplaneui
         constexpr auto kSection = "settings";
 
         // Make sure <Ashita>/config/farplaneui/farplaneui.ini exists so Load() succeeds on first run.
-        void EnsureFile(IAshitaCore* core)
+        void EnsureFile(host::Core* core)
         {
             std::string dir = std::string(core->GetInstallPath()) + "\\config\\farplaneui";
             ::CreateDirectoryA(dir.c_str(), nullptr); // fine if it already exists
@@ -36,7 +36,7 @@ namespace farplaneui
             }
         }
 
-        auto Str(IConfigurationManager* cfg, const char* key, const std::string& def) -> std::string
+        auto Str(host::Config* cfg, const char* key, const std::string& def) -> std::string
         {
             const char* v = cfg->GetString(kAlias, kSection, key);
             return (v != nullptr && v[0] != '\0') ? std::string(v) : def;
@@ -62,19 +62,31 @@ namespace farplaneui
             maskImage = "auto";
     }
 
-    void Settings::Load(IAshitaCore* core)
+    auto Settings::Refresh(host::Config* cfg) -> bool
     {
-        auto* cfg = core->GetConfigurationManager();
+        cfg->Delete(kAlias); // its entries in memory, not the file
+        // Antivirus or a sync client can hold the file for a moment, and settings that fail to load are saved as defaults.
+        for (int tries = 0; tries < 5; ++tries)
+        {
+            if (cfg->Load(kAlias, kFile))
+                return true;
+            ::Sleep(20);
+        }
+        return false;
+    }
+
+    void Settings::Load(host::Core* core)
+    {
+        auto* cfg = host::ConfigOf(core);
         if (cfg == nullptr)
             return;
 
         EnsureFile(core);
-        if (!cfg->Load(kAlias, kFile))
+        if (!Refresh(cfg))
             return; // keep defaults
 
         const Settings d{};
         enabled         = cfg->GetBool(kAlias, kSection, "enabled", d.enabled);
-        theme           = Str(cfg, "theme", d.theme);
         lines           = cfg->GetInt32(kAlias, kSection, "lines", d.lines);
         lineHeight      = cfg->GetInt32(kAlias, kSection, "lineHeight", d.lineHeight);
         padding         = cfg->GetInt32(kAlias, kSection, "padding", d.padding);
@@ -85,6 +97,7 @@ namespace farplaneui
         pyreflyStyle    = Str(cfg, "pyreflyStyle", d.pyreflyStyle);
         pyreflyCount    = cfg->GetInt32(kAlias, kSection, "pyreflyCount", d.pyreflyCount);
         hideInCutscenes = cfg->GetBool(kAlias, kSection, "hideInCutscenes", d.hideInCutscenes);
+        hideOnMap       = cfg->GetBool(kAlias, kSection, "hideOnMap", d.hideOnMap);
         followFancyChat = cfg->GetBool(kAlias, kSection, "followFancyChat", d.followFancyChat);
         chatMargin      = cfg->GetInt32(kAlias, kSection, "chatMargin", d.chatMargin);
         bottomGap       = cfg->GetInt32(kAlias, kSection, "bottomGap", d.bottomGap);
@@ -97,9 +110,8 @@ namespace farplaneui
         Clamp();
     }
 
-    void Settings::Save(IAshitaCore* core) const
+    void Settings::Save(host::Config* cfg) const
     {
-        auto* cfg = core->GetConfigurationManager();
         if (cfg == nullptr)
             return;
 
@@ -112,7 +124,6 @@ namespace farplaneui
         auto sets = [&](const char* k, const std::string& v) { cfg->SetValue(kAlias, kSection, k, v.c_str()); };
 
         setb("enabled", enabled);
-        sets("theme", theme);
         seti("lines", lines);
         seti("lineHeight", lineHeight);
         seti("padding", padding);
@@ -124,6 +135,7 @@ namespace farplaneui
         sets("pyreflyStyle", pyreflyStyle);
         seti("pyreflyCount", pyreflyCount);
         setb("hideInCutscenes", hideInCutscenes);
+        setb("hideOnMap", hideOnMap);
         setb("followFancyChat", followFancyChat);
         seti("chatMargin", chatMargin);
         seti("bottomGap", bottomGap);
@@ -134,9 +146,8 @@ namespace farplaneui
         cfg->SetValue(kAlias, kSection, "maskImageOpacity", buf);
         seti("settingsRev", settingsRev);
         setb("showParty", showParty);
-
-        EnsureFile(core);
-        cfg->Save(kAlias, kFile);
+        // No cfg->Save here: it rewrote the file a key at a time on the render thread (12.9 s on a tester's PC).
+        // plugin::SaveAll queues the changed keys for IniWriter instead.
     }
 
 } // namespace farplaneui

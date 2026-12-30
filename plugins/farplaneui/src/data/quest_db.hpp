@@ -1198,7 +1198,7 @@ namespace farplaneui::data
         {"Talk to Tami in Bastok Mines (J-8).", "Bastok Mines", "J-8", 0, 143, 1, 24, 0, 38, 0},
         {"Talk to Zelman in Zeruhn Mines.", "Zeruhn Mines", "", 0, 144, 1, 24, 0, 38, 1},
         {"Talk to Zelman in Zeruhn Mines.", "Zeruhn Mines", "", 0, 145, 1, 24, 0, 39, 1},
-        {"Talk to Tami in Bastok Mines (J-8).", "Bastok Mines", "J-8", 0, 146, 1, 24, 0, 40, 0},
+        {"Trade a Strip of Meat Jerky to Tami in Bastok Mines (J-8).", "Bastok Mines", "J-8", 0, 146, 1, 24, 0, 40, 0},
         {"Talk to Degenhard in Bastok Markets (I-10).", "Bastok Markets", "I-10", 0, 147, 1, 24, 0, 40, 0},
         {"Talk to Gerbaum in Bastok Mines (F-8).", "Bastok Mines", "F-8", 0, 148, 1, 24, 0, 40, 0},
         {"Talk to Mighty Fist in Metalworks (G-9).", "Metalworks", "G-9", 0, 149, 1, 24, 0, 40, 0},

@@ -8,11 +8,21 @@
  *   summary    optional "/p Players not ready: ..." from the starter when the check ends
  * Party lines arrive as "(Name) text" in chat modes 5 / 13, possibly after a prefix another addon adds
  * (timestamps): the "(Name) " is looked for anywhere in the line.
+ *
+ * The popout (READYCHECK.md, Prompt I): header with the countdown and a 28 px close, the tally, the members in fixed
+ * columns, and thumbs up / down vote buttons. Layout is readylayout.hpp (1080p tokens, floored once; the same Rect is
+ * drawn and hit). Art in ember_dock\textures\readycheck\. The thumbs are Phosphor Icons (fill weight,
+ * github.com/phosphor-icons/core, MIT License, (c) 2023 Phosphor Icons; LICENSE-phosphor.txt beside the textures).
+ * Votes for macros: /fpui ready up|down|close (also /readycheck ... and /fpui readycheck ...).
  */
 #include "common.hpp"
+#include "ember_world.h"
+#include "../readylayout.hpp"
 
 #include <cctype>
 #include <chrono>
+#include <cmath>
+#include <iterator>
 
 namespace farplaneui
 {
@@ -56,9 +66,31 @@ namespace farplaneui
         }
         constexpr const char* kJobs[] = {"---", "WAR", "MNK", "WHM", "BLM", "RDM", "THF", "PLD", "DRK", "BST", "BRD", "RNG", "SAM", "NIN", "DRG",
             "SMN", "BLU", "COR", "PUP", "DNC", "SCH", "GEO", "RUN"};
-        constexpr Rgba kReady{0.55f, 0.82f, 0.62f, 1};
-        constexpr Rgba kNotReady{0.92f, 0.45f, 0.40f, 1};
-        const Rgba kWaiting{art::amber.r, art::amber.g, art::amber.b, 0.75f};
+        namespace W = world;
+
+        // A pack texture (textures\readycheck\<stem>_<state>_<px>.png) at its own size, centred in r.
+        void Baked(Context& ctx, host::Gui* gui, const char* stem, const char* state, int px, const Rect& r)
+        {
+            char file[96];
+            std::snprintf(file, sizeof file, "textures\\readycheck\\%s_%s_%d", stem, state, px);
+            if (IDirect3DTexture8* tex = ember::Tex(ctx, file); tex != nullptr)
+            {
+                const float s = static_cast<float>(px);
+                ui::ImageAt(gui, tex, ImVec2(std::floor(r.x + (r.w - s) * 0.5f), std::floor(r.y + (r.h - s) * 0.5f)), ImVec2(s, s), ImVec2(0, 0), ImVec2(1, 1),
+                    Rgba{1, 1, 1, 1});
+            }
+        }
+        // A state glyph (textures\readycheck\<stem>_<px>.png), left edge x, centred on cy.
+        void Glyph(Context& ctx, host::Gui* gui, const char* stem, int px, float x, float cy)
+        {
+            char file[96];
+            std::snprintf(file, sizeof file, "textures\\readycheck\\%s_%d", stem, px);
+            if (IDirect3DTexture8* tex = ember::Tex(ctx, file); tex != nullptr)
+            {
+                const float s = static_cast<float>(px);
+                ui::ImageAt(gui, tex, ImVec2(std::floor(x), std::floor(cy - s * 0.5f)), ImVec2(s, s), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
+            }
+        }
     } // namespace
 
     void ReadyCheckModule::Begin(Context& ctx, const std::string& initiator)
@@ -109,7 +141,8 @@ namespace farplaneui
             if (!SplitSender(chat::PlainText(line), sender, rest))
                 continue;
             const std::string text = Trim(rest);
-            if (text.find("Ready Check!") != std::string::npos)
+            // Only a line that starts with it (the protocol above); "did you see the Ready Check!" is chat.
+            if (text.rfind("Ready Check!", 0) == 0)
             {
                 Begin(ctx, sender);
                 if (!mine_)
@@ -159,7 +192,7 @@ namespace farplaneui
         }
     }
 
-    void ReadyCheckModule::Render(Context& ctx, IGuiManager* gui)
+    void ReadyCheckModule::Render(Context& ctx, host::Gui* gui)
     {
         if (!open_)
             return;
@@ -169,74 +202,163 @@ namespace farplaneui
             open_ = false;
             return;
         }
+        const W::Geo g    = W::GeoFor(ctx);
+        const ember::Theme& th = ember::T();
+        const int count   = static_cast<int>(members_.size());
+        const int rows    = ready::VisibleRows(count);
+        const auto size   = ready::MakeLayout<Rect>(g.k, 0, 0, rows).win; // only its size: placement comes first
         if (user_.x < 0)
-            user_ = Rect{ctx.layout.screenW * 0.16f, ctx.layout.screenH * 0.18f, 230.0f, 60.0f};
+            user_ = Rect{std::floor(ctx.layout.screenW * 0.16f), std::floor(ctx.layout.screenH * 0.18f), size.w, size.h}, placed_ = false;
+        gui->SetNextWindowPos(ImVec2(user_.x, user_.y), placed_ ? ImGuiCond_FirstUseEver : ImGuiCond_Always);
+        placed_ = true;
+        gui->SetNextWindowSize(ImVec2(size.w, size.h), ImGuiCond_Always);
         if (popFront_)
         {
             gui->SetNextWindowFocus(); // pop in front of the other windows when a check starts
             popFront_ = false;
         }
-        auto p = mod::BeginPanel(ctx, gui, "##fpui_readycheck", nullptr, false, Rect{}, user_, false, 0.88f, false, ImGuiWindowFlags_AlwaysAutoResize);
-        if (p.open)
+        gui->PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        gui->PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        const bool shown = gui->Begin("##fpui_readycheck", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+                                                                        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
+        gui->PopStyleVar(2);
+        if (shown)
         {
-            const float w = 210.0f;
-            int ready = 0, notReady = 0, waiting = 0;
-            for (const auto& m : members_)
+            if (ui::ReadBack(gui, user_, true, false))
+                ctx.MarkDirty();
+            const ImVec2 wp = gui->GetWindowPos();
+            const auto L    = ready::MakeLayout<Rect>(g.k, wp.x, wp.y, rows);
+            W::WorldFrame(ctx, gui, L.win, g.F(ready::kTok.radius), false);
+
+            int ready = 0, notReady = 0, waiting = 0, mine = -1;
+            const char* me = nullptr;
+            if (auto* party = ctx.core->GetMemoryManager()->GetParty(); party != nullptr)
+                me = party->GetMemberName(0);
+            for (int i = 0; i < count; ++i)
+            {
+                const Member& m = members_[static_cast<size_t>(i)];
                 (m.state == 1 ? ready : m.state == 2 ? notReady : waiting)++;
-            gui->TextColored(ToVec4(art::gold_hi), "READY CHECK");
-            char right[24]{};
+                if (me != nullptr && Same(m.name, me))
+                    mine = i;
+            }
+            const int myState = mine >= 0 ? members_[static_cast<size_t>(mine)].state : 0;
+
+            // ---- header: READY CHECK, countdown chip, close ----
+            cfg::PushFont(gui, cfg::Font::Title, g.F(ready::kTok.fTitle));
+            cfg::TrackedText(gui, ImVec2(L.head.x + g.F(ready::kTok.pad), L.head.y + std::floor((L.head.h - gui->GetTextLineHeight()) * 0.5f)), th.amber,
+                "READY CHECK", std::floor(g.k * ready::kTok.titleTrack * 10.0f) / 10.0f);
+            cfg::PopFont(gui);
+            char chip[24]{};
             if (active_)
-                ::sprintf_s(right, "%ds", static_cast<int>(std::ceil(std::max(0.0, kDuration - (now - startedAt_)))));
+                ::sprintf_s(chip, "%ds", static_cast<int>(std::ceil(std::max(0.0, kDuration - (now - startedAt_)))));
             else
-                ::sprintf_s(right, "%s", waiting == 0 && notReady == 0 ? "All ready" : "Done");
-            gui->SameLine(w - gui->CalcTextSize(right).x);
-            gui->TextColored(ToVec4(art::orb_cyan), "%s", right);
-            gui->TextColored(ToVec4(kWaiting), "%s asks: are you ready?", initiator_.c_str());
-            gui->TextColored(ToVec4(kReady), "Ready %d/%d", ready, static_cast<int>(members_.size()));
-            gui->SameLine(0, 10);
-            gui->TextColored(ToVec4(kNotReady), "Not ready %d", notReady);
-            gui->SameLine(0, 10);
-            gui->TextColored(ToVec4(kWaiting), "Waiting %d", waiting);
-            ui::AccentLine(gui, ctx, art::ember);
-            for (const auto& m : members_)
+                ::sprintf_s(chip, "%s", waiting == 0 && notReady == 0 ? "All ready" : "Done");
+            const cfg::Font chipFont = active_ ? cfg::Font::Num : cfg::Font::Medium;
+            const float chipH = g.F(ready::kTok.chipH), chipW = W::TextW(gui, chipFont, g.F(ready::kTok.fChip), chip) + g.F(20);
+            const Rect chipR{std::floor(L.close.x - g.F(ready::kTok.chipGap) - chipW), L.head.y + std::floor((L.head.h - chipH) * 0.5f), chipW, chipH};
+            ember::RoundRect(gui, ImVec2(chipR.x, chipR.y), ImVec2(chipR.w, chipR.h), th.track, th.edgeDim, std::floor(chipH * 0.5f), g.Stroke());
+            W::TextInBand(gui, chipFont, g.F(ready::kTok.fChip), chipR, th.amber, chip, 0);
+
+            bool closeHov = false;
+            if (W::HitRect(gui, "##rc_close", L.close, &closeHov))
+                open_ = false; // dismiss only: no vote, and the check keeps counting
+            static const int kClose[] = {22, 28, 44, 56};
+            Baked(ctx, gui, "close", closeHov ? (gui->IsItemActive() ? "pressed" : "hover") : "normal", ready::PickSize(L.close.w, kClose), L.close);
+            W::Hairline(ctx, gui, L.win.x + g.F(16), L.head.y + L.head.h, L.win.w - g.F(32), ember::Themed(0xe6b4793c));
+
+            // ---- prompt: "<initiator> asks: are you ready?" ----
+            W::TextInBand(gui, cfg::Font::SemiBold, g.F(ready::kTok.fBody), L.prompt, th.ivory, initiator_.c_str(), -1);
+            const float iw = W::TextW(gui, cfg::Font::SemiBold, g.F(ready::kTok.fBody), initiator_.c_str());
+            const Rect rest{L.prompt.x + iw, L.prompt.y, std::max(0.0f, L.prompt.w - iw), L.prompt.h};
+            W::TextInBand(gui, cfg::Font::Medium, g.F(ready::kTok.fBody), rest, th.muted, " asks: are you ready?", -1);
+
+            // ---- tally: labels stay put, only the numbers change ----
+            char num[3][16]{};
+            ::sprintf_s(num[0], "%d/%d", ready, count);
+            ::sprintf_s(num[1], "%d", notReady);
+            ::sprintf_s(num[2], "%d", waiting);
+            static const char* const kTally[3] = {"Ready", "Not ready", "Waiting"};
+            const Rgba tallyCol[3]             = {th.ok, th.bad, th.muted};
+            for (int i = 0; i < 3; ++i)
             {
-                const char* job = m.job < sizeof(kJobs) / sizeof(kJobs[0]) ? kJobs[m.job] : "";
-                gui->TextColored(ToVec4(Rgba{0.96f, 0.95f, 0.9f, 1}), "%s", m.name.c_str());
-                gui->SameLine(120);
-                gui->TextColored(ToVec4(kWaiting), "%s", job);
-                const char* st  = m.state == 1 ? "Ready" : m.state == 2 ? "Not ready" : "Waiting";
-                gui->SameLine(w - gui->CalcTextSize(st).x);
-                gui->TextColored(ToVec4(m.state == 1 ? kReady : m.state == 2 ? kNotReady : kWaiting), "%s", st);
+                const Rect& band = L.tally[i];
+                W::TextInBand(gui, cfg::Font::Body, g.F(ready::kTok.fTally), band, th.muted, kTally[i], -1);
+                const float lw = W::TextW(gui, cfg::Font::Body, g.F(ready::kTok.fTally), kTally[i]) + g.F(6);
+                W::TextInBand(gui, cfg::Font::Num, g.F(ready::kTok.fNum), Rect{band.x + lw, band.y, std::max(0.0f, band.w - lw), band.h}, tallyCol[i], num[i], -1);
             }
-            ui::AccentLine(gui, ctx, art::ember);
-            // My answer (while I'm still waiting), then Close.
-            bool waitingOnMe = false;
-            if (auto* party = ctx.core->GetMemoryManager()->GetParty(); party != nullptr && party->GetMemberName(0) != nullptr)
-                for (const auto& m : members_)
-                    if (Same(m.name, party->GetMemberName(0)) && m.state == 0)
-                        waitingOnMe = true;
-            if (active_ && waitingOnMe)
+            W::Hairline(ctx, gui, L.win.x + g.F(16), L.list.y - g.F(4), L.win.w - g.F(32), th.rowSep);
+
+            // ---- members: fixed columns (name 112, job 36, state glyph + word) ----
+            static const int kGlyph[] = {16, 20, 24, 28, 32, 44, 64};
+            const int glyph = ready::PickSize(g.F(ready::kTok.icon), kGlyph);
+            auto row = [&](int i, float y) {
+                const Member& m = members_[static_cast<size_t>(i)];
+                if (i == mine)
+                    ember::RoundRect(gui, ImVec2(L.win.x + g.F(8), y), ImVec2(L.win.w - g.F(16), L.rowH), Rgba{th.amber.r, th.amber.g, th.amber.b, 0.08f},
+                        Rgba{th.amber.r, th.amber.g, th.amber.b, 0.22f}, g.F(6), g.Stroke());
+                const char* job = m.job < std::size(kJobs) ? kJobs[m.job] : "";
+                W::TextInBand(gui, cfg::Font::SemiBold, g.F(ready::kTok.fBody), Rect{L.nameX, y, L.nameW, L.rowH}, th.ivory, m.name.c_str(), -1);
+                W::TextInBand(gui, cfg::Font::Medium, g.F(ready::kTok.fJob), Rect{L.jobX, y, L.jobW, L.rowH}, th.amber, job, -1);
+                const char* word  = m.state == 1 ? "Ready" : m.state == 2 ? "Not ready" : "Waiting";
+                const char* stem  = m.state == 1 ? "thumb_up" : m.state == 2 ? "thumb_down" : "waiting";
+                const Rgba col    = m.state == 1 ? th.ok : m.state == 2 ? th.bad : th.dim;
+                const float gx    = L.stateX;
+                Glyph(ctx, gui, stem, glyph, gx, y + std::floor(L.rowH * 0.5f));
+                const float tx = gx + static_cast<float>(glyph) + g.F(ready::kTok.iconGap);
+                W::TextInBand(gui, cfg::Font::Medium, g.F(ready::kTok.fState), Rect{tx, y, std::max(0.0f, L.win.x + L.win.w - g.F(12) - tx), L.rowH}, col, word, -1);
+            };
+            if (count > rows)
             {
-                if (gui->Button("Yes##rc", ImVec2(w * 0.5f - 4, 0)))
-                    Answer(ctx, true);
-                gui->SameLine(0, 8);
-                if (gui->Button("No##rc", ImVec2(w * 0.5f - 4, 0)))
-                    Answer(ctx, false);
+                // An alliance past 12: the list scrolls inside its band.
+                gui->SetCursorScreenPos(ImVec2(L.list.x, L.list.y));
+                if (gui->BeginChild("##rc_list", ImVec2(L.list.w, L.list.h), false, ImGuiWindowFlags_NoBackground))
+                {
+                    const ImVec2 o = gui->GetCursorScreenPos();
+                    for (int i = 0; i < count; ++i)
+                        row(i, std::floor(o.y + L.rowH * static_cast<float>(i)));
+                    gui->Dummy(ImVec2(L.list.w, L.rowH * static_cast<float>(count)));
+                }
+                gui->EndChild();
             }
-            if (gui->Button("Close##rc", ImVec2(w, 0)))
-                open_ = active_ = false;
+            else
+                for (int i = 0; i < count; ++i)
+                    row(i, L.list.y + L.rowH * static_cast<float>(i));
+            W::Hairline(ctx, gui, L.win.x + g.F(16), L.list.y + L.list.h + g.F(5), L.win.w - g.F(32), th.rowSep);
+
+            // ---- vote: thumbs up / down; the chosen one stays lit and can still be changed ----
+            const bool canVote = active_ && mine >= 0;
+            static const int kBtn[] = {44, 59};
+            const int bpx = ready::PickSize(L.voteUp.w, kBtn);
+            for (int v = 0; v < 2; ++v)
+            {
+                const bool up       = v == 0;
+                const Rect& r       = up ? L.voteUp : L.voteDown;
+                const bool selected = myState == (up ? 1 : 2);
+                bool hov            = false;
+                const bool clicked  = W::HitRect(gui, up ? "##rc_up" : "##rc_down", r, &hov);
+                const bool pressed  = hov && gui->IsItemActive();
+                const char* state   = !canVote ? "disabled" : selected ? (hov ? "selected_hover" : "selected") : pressed ? "pressed" : hov ? "hover" : "normal";
+                Baked(ctx, gui, up ? "btn_up" : "btn_down", state, bpx, r);
+                if (hov)
+                    gui->SetTooltip("%s", up ? "Ready  (/fpui ready up)" : "Not ready  (/fpui ready down)");
+                if (clicked && canVote && !selected)
+                    Answer(ctx, up);
+                W::TextInBand(gui, cfg::Font::SemiBold, g.F(ready::kTok.fLabel), up ? L.labelUp : L.labelDown, selected ? (up ? th.ok : th.bad) : th.muted,
+                    up ? "Ready" : "Not ready", 0);
+            }
+            gui->Dummy(ImVec2(0, 0)); // an item must follow SetCursorScreenPos before End
         }
-        mod::EndPanel(p, &user_, false, ctx);
+        gui->End();
     }
 
-    void ReadyCheckModule::Load(IConfigurationManager* cfg, const char* alias)
+    void ReadyCheckModule::Load(host::Config* cfg, const char* alias)
     {
         constexpr const char* S = "readycheck";
         enabled_ = cfg->GetBool(alias, S, "enabled", enabled_);
         summary_ = cfg->GetBool(alias, S, "summary", summary_);
         ui::LoadRect(cfg, alias, S, "win", user_);
     }
-    void ReadyCheckModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void ReadyCheckModule::Save(host::Config* cfg, const char* alias) const
     {
         constexpr const char* S = "readycheck";
         ui::SetB(cfg, alias, S, "enabled", enabled_);
@@ -245,14 +367,14 @@ namespace farplaneui
     }
     auto ReadyCheckModule::Command(Context& ctx, const std::vector<std::string>& args) -> bool
     {
-        const std::string sub = args.empty() ? std::string("start") : ui::Lower(args[0]);
+        const ready::Verb verb = ready::ParseVerb(args.empty() ? std::string() : ui::Lower(args[0]));
         auto* party = ctx.core->GetMemoryManager()->GetParty();
-        if (sub == "start")
+        if (verb == ready::Verb::Start)
         {
             if (!enabled_)
                 ctx.Print("Ready check is disabled. Enable it under Ready Check in /fpui.");
-            else if (active_)
-                ctx.Print("A ready check is already active. Use /readycheck close to dismiss it.");
+            else if (active_ && open_)
+                ctx.Print("A ready check is already active. Use /fpui ready close to dismiss it.");
             else
             {
                 int members = 0;
@@ -264,11 +386,18 @@ namespace farplaneui
                     Send(ctx, kStartText); // our own echo starts the check here, like everyone else's
             }
         }
-        else if (sub == "yes" || sub == "no")
-            Answer(ctx, sub == "yes");
-        else if (sub == "close")
-            open_ = active_ = false;
-        else if (sub == "test")
+        else if (verb == ready::Verb::Up || verb == ready::Verb::Down)
+        {
+            // Only while a check is running: a stray Yes / No in party chat would be counted by anyone with a
+            // newer check open.
+            if (active_)
+                Answer(ctx, verb == ready::Verb::Up);
+            else
+                ctx.Print("No ready check is running.");
+        }
+        else if (verb == ready::Verb::Close)
+            open_ = false; // dismiss only: no vote, and the check keeps counting
+        else if (verb == ready::Verb::Test)
         {
             // Local preview only: nothing is sent.
             const char* me = party->GetMemberName(0) != nullptr ? party->GetMemberName(0) : "You";
@@ -279,16 +408,16 @@ namespace farplaneui
             mine_    = false;
             preview_ = true;
         }
-        else if (sub == "reset")
+        else if (verb == ready::Verb::Reset)
         {
             user_.x = -1;
             ctx.MarkDirty();
         }
         else
-            ctx.Print("/readycheck [start|yes|no|close|test|reset]  (also /fpui readycheck ...)");
+            ctx.Print("/fpui ready up|down|close  \xC2\xB7  /readycheck [start|up|down|close|test|reset]  (also /fpui readycheck ...)");
         return true;
     }
-    void ReadyCheckModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void ReadyCheckModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         bool ch = g.Toggle("Enabled", "Receive and start party-chat ready checks (works with XIUI users).", enabled_);
@@ -297,7 +426,9 @@ namespace farplaneui
             Command(ctx, {"start"});
         if (g.Button("Preview", "Show a local sample (nothing is sent).", "Test"))
             Command(ctx, {"test"});
-        g.Info("Answering", "Yes / No buttons, /readycheck yes|no, or type Yes, No or / in party chat.");
+        g.Info("Answering", "The thumbs up / down buttons, /fpui ready up|down (for macros), or type Yes, No or / in party chat. "
+                            "/fpui ready close hides the box without answering.");
+        g.Info("Credits", "Thumbs icons: Phosphor Icons (phosphoricons.com), MIT License.");
         if (ch)
             ctx.MarkDirty();
     }

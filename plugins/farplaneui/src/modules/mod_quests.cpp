@@ -8,18 +8,46 @@
  * overrides). Nothing is read from addons or Lua at run time.
  *   - 0x056: 32 bytes of quest flags at +0x04, port (int16) at +0x24. Ports 0x50..0x80 step 8 are the
  *     current quests of logs 0-6 (San d'Oria, Bastok, Windurst, Jeuno, Other Areas, Outlands, Aht
- *     Urhgan); 0x90..0xC0 the completed ones. Quest id = log * 1000 + bit.
+ *     Urhgan); 0x90..0xC0 the completed ones. Quest id = log * 1000 + bit. A finished one-time
+ *     quest can stay in the current bitfield; the completed port is what retires it, and a later
+ *     current port must not put it back. A repeatable leaves the current bitfield until accepted
+ *     again, and its completed bit stays set.
  *   - 0x032 / 0x034 cutscenes (zone, cutscene) finish the step that lists them; holding a step's key
- *     item finishes it and everything before it. Steps never move back on their own.
+ *     item finishes it and everything before it. Steps never move back on their own, and never past
+ *     the last step. The quest leaves the panel when the completed port says so.
  * State per character in <Ashita>\config\farplaneui\quests_<name>.txt; the first time, the addon's
  * own saved state (config\addons\questtracker\<name>_*\settings.lua) is imported.
+ *
+ * NPC marks: a sculpted-gold pin (ember_dock_wiring quests v3) over a start NPC in this zone
+ * when that quest is not accepted. A one-time start uses available.png; a repeatable start uses
+ * repeatable.png. A repeatable quest still shows after it is completed, until it is accepted
+ * again. One-time quests do not. The pin is the 128 px world marker, @2x when the UI scale is
+ * at least 1.5. Its tip sits on the head. It is full size through 8 yalms, then shrinks with
+ * distance (no floor) and is not drawn past 30 yalms. When the 3D scene hook is up, the pin is
+ * depth-tested, so a wall in front of the NPC hides it. A missing texture falls back to a gold !.
+ * The tracker row uses the 24 px progress icon from the same set.
+ * The saved quest file is enough; otherwise the mark waits until this session's 0x056 for that
+ * log. A "level N" note hides it until the main job is there, when that level is known. Fame and
+ * earlier quests are not checked. Artifact armor and Unlocking a Myth hide unless that job is
+ * your main job (src/data/quest_jobs.hpp). A job unlock still shows on any job. A subjob does
+ * not count. The zone id from the quest data is the match; the zone name is the fallback.
  */
 #include "common.hpp"
 #include "../ember.hpp"
+#include "../ember_rail.h"
+#include "../questtext.hpp"
+#include "../rendered.hpp"
 #include "../data/quest_db.hpp"
+#include "../data/quest_jobs.hpp"
+#include "../data/quest_markmeta.hpp"
 
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <fstream>
+#include <iterator>
 #include <sstream>
+#include <string_view>
 
 namespace farplaneui
 {
@@ -27,19 +55,70 @@ namespace farplaneui
     {
         constexpr const char* kLogNames[] = {"San d'Oria", "Bastok", "Windurst", "Jeuno", "Other Areas", "Outlands", "Aht Urhgan"};
         auto Now(void) -> double { return static_cast<double>(::GetTickCount64()) / 1000.0; }
-        auto Install(IAshitaCore* core) -> std::string
+        // Letters and digits only, so "San d'Oria" and a resource name with a different apostrophe match.
+        auto Fold(std::string_view s) -> std::string
+        {
+            std::string o;
+            o.reserve(s.size());
+            for (unsigned char c : s)
+                if (std::isalnum(c) != 0)
+                    o.push_back(static_cast<char>(std::tolower(c)));
+            return o;
+        }
+        // First "level N" in a quest note, or 0 when the note does not name one.
+        auto NoteLevel(std::string_view note) -> int
+        {
+            for (size_t i = 0; i + 5 <= note.size(); ++i)
+            {
+                auto low = [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); };
+                if (low(note[i]) != 'l' || low(note[i + 1]) != 'e' || low(note[i + 2]) != 'v' || low(note[i + 3]) != 'e' || low(note[i + 4]) != 'l')
+                    continue;
+                size_t p = i + 5;
+                while (p < note.size() && std::isdigit(static_cast<unsigned char>(note[p])) == 0)
+                {
+                    if (std::isalpha(static_cast<unsigned char>(note[p])) != 0)
+                        break;
+                    ++p;
+                }
+                if (p >= note.size() || std::isdigit(static_cast<unsigned char>(note[p])) == 0)
+                    continue;
+                int v = 0;
+                while (p < note.size() && std::isdigit(static_cast<unsigned char>(note[p])) != 0)
+                    v = v * 10 + (note[p++] - '0');
+                return v;
+            }
+            return 0;
+        }
+        auto Repeatable(int id) -> bool
+        {
+            const int* begin = data::kRepeatableQuestIds;
+            const int* end   = begin + std::size(data::kRepeatableQuestIds);
+            return std::binary_search(begin, end, id);
+        }
+        // 0 when the quest is not tied to a main job.
+        auto RequiredJob(int id) -> int
+        {
+            const auto* begin = data::kQuestJobs;
+            const auto* end   = begin + std::size(data::kQuestJobs);
+            const auto* it    = std::lower_bound(begin, end, id, [](const data::QuestJob& row, int want) { return row.id < want; });
+            return it != end && it->id == id ? it->job : 0;
+        }
+        auto StartZoneId(int id) -> int
+        {
+            const auto* begin = data::kQuestZones;
+            const auto* end   = begin + std::size(data::kQuestZones);
+            const auto* it    = std::lower_bound(begin, end, id, [](const data::QuestZone& z, int want) { return z.id < want; });
+            return it != end && it->id == id ? it->zone : 0;
+        }
+        auto Install(host::Core* core) -> std::string
         {
             std::string dir = core->GetInstallPath();
             while (!dir.empty() && (dir.back() == '\\' || dir.back() == '/'))
                 dir.pop_back();
             return dir + "\\";
         }
-        auto U16(const uint8_t* d, uint32_t size, uint32_t off) -> uint32_t
-        {
-            return off + 2 <= size ? static_cast<uint32_t>(d[off] | (d[off + 1] << 8)) : 0u;
-        }
         // Word-wrap to at most `lines` lines of `width` px (ellipsis on the last).
-        auto Wrap(IGuiManager* gui, const std::string& text, float width, int lines) -> std::vector<std::string>
+        auto Wrap(host::Gui* gui, const std::string& text, float width, int lines) -> std::vector<std::string>
         {
             std::vector<std::string> out;
             std::istringstream ss(text);
@@ -68,6 +147,43 @@ namespace farplaneui
             }
             return out;
         }
+        // ember_dock_wiring "Quest icons". In progress wins over repeatable: a repeat you have
+        // already accepted shows the hourglass, not the cycle.
+        auto QuestIconStem(bool mission, bool fame, bool locked, bool complete, bool active, bool repeatable) -> const char*
+        {
+            if (fame)
+                return "fame";
+            if (mission)
+            {
+                if (locked)
+                    return "mission_locked";
+                if (complete)
+                    return "mission_completed";
+                if (active)
+                    return "mission_progress";
+                return "mission_available";
+            }
+            if (locked)
+                return "locked";
+            if (complete)
+                return "completed";
+            if (active)
+                return "progress";
+            if (repeatable)
+                return "repeatable";
+            return "available";
+        }
+        // logical is 16, 24, or 128. @2x when the UI scale is at least 1.5. A miss returns nullptr.
+        auto QuestIcon(Context& ctx, const char* stem, int logical, float scale) -> IDirect3DTexture8*
+        {
+            if (ctx.textures == nullptr || stem == nullptr || stem[0] == '\0')
+                return nullptr;
+            std::string path = ctx.resourceDir + "ember_dock\\textures\\quests\\" + stem;
+            if (logical != 128)
+                path += "_" + std::to_string(logical);
+            path += scale >= 1.5f ? "@2x.png" : ".png";
+            return ctx.textures->File(path);
+        }
     } // namespace
 
     // ---------------------------------------------------------------- data
@@ -81,7 +197,7 @@ namespace farplaneui
             if (d.name == nullptr || d.name[0] == '\0')
                 continue;
             Quest q;
-            q.id = d.id, q.log = d.log;
+            q.id = d.id, q.log = d.log, q.startZoneId = StartZoneId(d.id), q.repeatable = Repeatable(d.id);
             q.key = d.key, q.name = d.name, q.startNpc = d.npc, q.startZone = d.zone, q.startGrid = d.grid, q.note = d.note;
             for (int i = 0; i < d.stepN; ++i)
             {
@@ -99,6 +215,7 @@ namespace farplaneui
             quests_[q.id] = std::move(q);
         }
         dataStatus_ = std::to_string(quests_.size()) + " quests built in";
+        markDirty_  = true;
     }
 
     // ---------------------------------------------------------------- state (per character)
@@ -111,12 +228,16 @@ namespace farplaneui
     void QuestModule::LoadState(Context& ctx)
     {
         active_.clear(), completed_.clear(), tracked_.clear(), step_.clear();
+        haveState_ = false;
+        markDirty_ = true;
         std::ifstream f(StatePath(ctx));
         if (!f)
         {
             ImportAddon(ctx);
+            haveState_ = !active_.empty() || !completed_.empty();
             return;
         }
+        haveState_ = true;
         std::string line;
         auto ids = [](const std::string& v, std::set<int>& out) {
             std::istringstream ss(v);
@@ -146,6 +267,38 @@ namespace farplaneui
                         step_[std::atoi(t.substr(0, c).c_str())] = std::atoi(t.substr(c + 1).c_str());
             }
         }
+        // A one-time quest saved in both lists is finished. A step past the last one is the old
+        // "all steps done" card; the game still has that quest until the completed port says so.
+        bool changed = false;
+        std::vector<int> drop;
+        for (const int q : active_)
+            if (completed_.count(q) != 0 && !Repeatable(q))
+                drop.push_back(q);
+        for (const int q : drop)
+        {
+            active_.erase(q);
+            tracked_.erase(q);
+            step_.erase(q);
+            changed = true;
+        }
+        if (!quests_.empty())
+        {
+            for (auto& [q, n] : step_)
+            {
+                const auto it = quests_.find(q);
+                if (it == quests_.end() || it->second.steps.empty())
+                    continue;
+                const int last    = static_cast<int>(it->second.steps.size());
+                const int clamped = std::clamp(n, 1, last);
+                if (clamped != n)
+                {
+                    n       = clamped;
+                    changed = true;
+                }
+            }
+        }
+        if (changed)
+            stateDirty_ = true;
     }
     void QuestModule::SaveState(Context& ctx)
     {
@@ -208,65 +361,100 @@ namespace farplaneui
     auto QuestModule::StepOf(int id) const -> int
     {
         const auto it = step_.find(id);
-        return it != step_.end() ? it->second : 1;
+        // Never below 1: every caller indexes steps[n - 1]. A saved or imported step can be 0 or negative
+        // (hand-edited state, a questtracker "nil"), which would read before the start of the list.
+        return it != step_.end() ? std::max(1, it->second) : 1;
     }
     void QuestModule::SetStep(Context& ctx, int id, int n, bool announce)
     {
         const auto q = quests_.find(id);
         if (q == quests_.end() || q->second.steps.empty())
             return;
-        n = std::clamp(n, 1, static_cast<int>(q->second.steps.size()) + 1);
+        // Stay on the last step. Moving past it used to leave the card on "all steps done"
+        // while the game still had the quest current (Groceries sits there until the jerky trade).
+        n = std::clamp(n, 1, static_cast<int>(q->second.steps.size()));
         const int old = StepOf(id);
         step_[id]     = n;
         stateDirty_   = true;
         if (announce && n > old)
-            ctx.Print(n > static_cast<int>(q->second.steps.size()) ? "Quests: " + q->second.name + ": all steps done - finish it to complete the quest."
-                                                                     : "Quests: " + q->second.name + ": next, " + q->second.steps[static_cast<size_t>(n - 1)].text);
+            ctx.Print("Quests: " + q->second.name + ": next, " + q->second.steps[static_cast<size_t>(n - 1)].text);
     }
-    void QuestModule::IncomingPacket(Context& ctx, uint16_t id, uint32_t size, const uint8_t* data)
+    void QuestModule::IncomingPacket(Context& ctx, const packets::Packet& in)
     {
-        if (data == nullptr)
-            return;
-        if (id == 0x056 && size >= 0x26)
+        if (const auto* page = in.As<packets::QuestLog>(); page != nullptr)
         {
-            const uint32_t port = U16(data, size, 0x24);
+            const uint32_t port = page->page;
             const bool current  = port >= 0x50 && port <= 0x80 && port % 8 == 0;
             const bool done     = port >= 0x90 && port <= 0xC0 && port % 8 == 0;
             if (!current && !done)
                 return;
+            const auto activeWas    = active_;
+            const auto completedWas = completed_;
+            const auto stepWas      = step_;
+            const auto trackedWas   = tracked_;
             const int log = static_cast<int>((port - (current ? 0x50 : 0x90)) / 8);
             std::set<int> set;
             for (int byte = 0; byte < 32; ++byte)
                 for (int b = 0; b < 8; ++b)
-                    if ((data[0x04 + byte] >> b) & 1)
+                    if ((page->bits[static_cast<size_t>(byte)] >> b) & 1)
                         set.insert(log * 1000 + byte * 8 + b);
             if (current)
             {
-                for (auto it = active_.begin(); it != active_.end();)
-                    it = (*it / 1000 == log && set.count(*it) == 0) ? active_.erase(it) : std::next(it);
+                // A bit that turned off is no longer accepted. A one-time quest already in the
+                // completed log is retired even when its current bit is still set.
+                std::vector<int> drop;
+                for (const int q : active_)
+                {
+                    if (q / 1000 != log)
+                        continue;
+                    const bool accepted = set.count(q) != 0;
+                    const bool retired  = completed_.count(q) != 0 && !Repeatable(q);
+                    if (!accepted || retired)
+                        drop.push_back(q);
+                }
+                for (const int q : drop)
+                {
+                    active_.erase(q);
+                    tracked_.erase(q);
+                    step_.erase(q);
+                }
                 for (const int q : set)
-                    if (quests_.count(q) != 0 && active_.insert(q).second && seenLog_.count(log) != 0)
+                {
+                    if (quests_.count(q) == 0 || (completed_.count(q) != 0 && !Repeatable(q)))
+                        continue;
+                    if (active_.insert(q).second && seenLog_.count(log) != 0)
                     {
                         tracked_.insert(q); // new quest: track it
                         ctx.Print("Quests: new quest - " + quests_[q].name + " (tracking).");
                     }
+                }
                 seenLog_.insert(log);
             }
             else
+            {
+                seenLog_.insert(log); // the completed list is enough to know which starts are still open
                 for (const int q : set)
-                    if (completed_.insert(q).second)
-                    {
-                        const bool mine = active_.erase(q) + tracked_.erase(q) > 0;
-                        step_.erase(q);
-                        if (mine && quests_.count(q) != 0)
-                            ctx.Print("Quests: complete - " + quests_[q].name + "!");
-                    }
-            stateDirty_ = true;
+                {
+                    // Always drop it. A second copy of this port used to no-op once the id was
+                    // already in completed_, which left a quest the current port had put back.
+                    const bool first = completed_.insert(q).second;
+                    const bool mine  = active_.erase(q) + tracked_.erase(q) > 0;
+                    step_.erase(q);
+                    if (first && mine && quests_.count(q) != 0)
+                        ctx.Print("Quests: complete - " + quests_[q].name + "!");
+                }
+            }
+            // seenLog_ is session-only. The file is active, completed, tracked, and step.
+            if (active_ != activeWas || completed_ != completedWas || step_ != stepWas || tracked_ != trackedWas)
+            {
+                stateDirty_ = true;
+                markDirty_  = true;
+            }
         }
-        else if (id == 0x032 || id == 0x034)
+        else if (const auto* e = in.As<packets::EventStart>(); e != nullptr)
         {
-            const uint32_t zone = id == 0x032 ? U16(data, size, 0x0A) : U16(data, size, 0x2A);
-            const uint32_t cs   = id == 0x032 ? U16(data, size, 0x0C) : U16(data, size, 0x2C);
+            const uint32_t zone = e->zone;
+            const uint32_t cs   = e->event;
             for (const int q : active_)
             {
                 const auto it = quests_.find(q);
@@ -297,9 +485,47 @@ namespace farplaneui
         {
             if (!char_.empty() && stateDirty_)
                 SaveState(ctx);
+            // The first name of this run can arrive after the zone-in quest packets. Keep those:
+            // loading the file on top of them used to put a just-completed quest back for the
+            // whole zone, then save that over the packet. A later character change drops them.
+            const bool first = char_.empty();
+            const std::set<int> pktActive = active_, pktCompleted = completed_, pktSeen = seenLog_;
             char_ = me;
-            seenLog_.clear();
+            if (!first)
+                seenLog_.clear();
             LoadState(ctx);
+            if (first && !pktSeen.empty())
+            {
+                const auto seen = [&](const int q) { return pktSeen.count(q / 1000) != 0; };
+                std::vector<int> drop;
+                for (const int q : active_)
+                    if (seen(q))
+                        drop.push_back(q);
+                for (const int q : drop)
+                    active_.erase(q);
+                drop.clear();
+                for (const int q : completed_)
+                    if (seen(q))
+                        drop.push_back(q);
+                for (const int q : drop)
+                    completed_.erase(q);
+                for (const int q : pktActive)
+                    if (seen(q))
+                        active_.insert(q);
+                for (const int q : pktCompleted)
+                {
+                    completed_.insert(q);
+                    if (!Repeatable(q))
+                    {
+                        active_.erase(q);
+                        tracked_.erase(q);
+                        step_.erase(q);
+                    }
+                }
+                seenLog_    = pktSeen;
+                stateDirty_ = true;
+                markDirty_  = true;
+            }
         }
         const double now = Now();
         // Key items every 2 s: holding a later step's key item means everything before it is done.
@@ -321,6 +547,16 @@ namespace farplaneui
                     }
             }
         }
+        auto& rail = ember::rail::Get();
+        rail.SetShown("quests", show_);
+        rail.SetWidth("quests", width_);
+        const int tracked = static_cast<int>(tracked_.size());
+        rail.SetBadge("quests", tracked > 0 ? ember::rail::Badge{ember::rail::BadgeKind::Count, tracked} : ember::rail::Badge{});
+        if (!show_ && rail.IsOpen("quests"))
+            rail.Close("quests");
+        const bool railOpen = rail.IsOpen("quests");
+        if (open_ != railOpen)
+            open_ = railOpen;
         if (stateDirty_ && now - savedAt_ > 1.0)
         {
             savedAt_ = now;
@@ -333,26 +569,231 @@ namespace farplaneui
             SaveState(*ctxSave_);
     }
 
+    // Ember pin over a start NPC. The camera is the one combat text already uses (X, height, Y; up is -Y).
+    void QuestModule::DrawMarks(Context& ctx, host::Gui* gui)
+    {
+        if (!marks_ || ctx.core == nullptr)
+            return;
+        auto* mm    = ctx.core->GetMemoryManager();
+        auto* ent   = mm != nullptr ? mm->GetEntity() : nullptr;
+        auto* party = mm != nullptr ? mm->GetParty() : nullptr;
+        auto* rm    = ctx.core->GetResourceManager();
+        if (ent == nullptr || party == nullptr || rm == nullptr)
+            return;
+        int level = static_cast<int>(party->GetMemberMainJobLevel(0));
+        int job   = static_cast<int>(party->GetMemberMainJob(0));
+        if (level <= 0 || job <= 0)
+        {
+            if (auto* player = mm->GetPlayer(); player != nullptr)
+            {
+                if (level <= 0)
+                    level = static_cast<int>(player->GetMainJobLevel());
+                if (job <= 0)
+                    job = static_cast<int>(player->GetMainJob());
+            }
+        }
+        const uint32_t zone = party->GetMemberZone(0);
+        const char* zn = zone != 0 ? rm->GetString("zones.names", zone) : nullptr;
+        const std::string zoneKey = zn != nullptr ? Fold(zn) : std::string();
+        if (zone == 0 && zoneKey.empty())
+            return;
+        if (markDirty_ || markZone_ != static_cast<int>(zone) || markLevel_ != level || markJob_ != job || markZoneKey_ != zoneKey)
+        {
+            markStem_.clear();
+            for (const auto& [id, q] : quests_)
+            {
+                if (q.startNpc.empty() || (!haveState_ && seenLog_.count(q.log) == 0))
+                    continue;
+                // Accepted quests are in progress. A finished one-time quest stays unmarked.
+                // A repeatable quest shows again once it is no longer accepted.
+                if (active_.count(id) != 0 || (completed_.count(id) != 0 && !q.repeatable))
+                    continue;
+                const bool zoneHit = (q.startZoneId != 0 && q.startZoneId == static_cast<int>(zone)) ||
+                                     (!zoneKey.empty() && Fold(q.startZone) == zoneKey);
+                if (!zoneHit)
+                    continue;
+                const int need = NoteLevel(q.note);
+                if (level > 0 && need > 0 && level < need)
+                    continue;
+                // Artifact and Unlocking a Myth. Unknown job does not hide the pin.
+                const int needJob = RequiredJob(id);
+                if (job > 0 && needJob > 0 && job != needJob)
+                    continue;
+                const std::string name = Fold(q.startNpc);
+                if (name.empty())
+                    continue;
+                // A one-time quest you can start outranks a repeatable on the same NPC.
+                const char* stem = QuestIconStem(false, false, false, false, false, q.repeatable);
+                const auto it    = markStem_.find(name);
+                if (it == markStem_.end() || stem[0] == 'a')
+                    markStem_[name] = stem;
+            }
+            markDirty_   = false;
+            markZone_    = static_cast<int>(zone);
+            markLevel_   = level;
+            markJob_     = job;
+            markZoneKey_ = zoneKey;
+            markScanAt_  = 0;
+        }
+        const ULONGLONG markNow = ::GetTickCount64();
+        if (markScanAt_ == 0 || markNow - markScanAt_ >= 500)
+        {
+            markScanAt_ = markNow;
+            markIndex_.clear();
+            if (!markStem_.empty())
+            {
+                for (uint32_t i = 1; i < 0x900; ++i)
+                {
+                    if (ent->GetRawEntity(i) == nullptr || (ent->GetSpawnFlags(i) & 0x11u) != 0)
+                        continue;
+                    const char* nm = ent->GetName(i);
+                    if (nm == nullptr)
+                        continue;
+                    if (markStem_.find(Fold(nm)) != markStem_.end())
+                        markIndex_.push_back(i);
+                }
+            }
+        }
+        if (markStem_.empty() || !ctx.camera.Fresh())
+            return;
+        const auto& v = ctx.camera.view;
+        const auto& p = ctx.camera.proj;
+        const float W = ctx.layout.screenW, H = ctx.layout.screenH, k = H / 1080.0f;
+        auto project = [&](float x, float y, float z, ImVec2& out) -> bool {
+            const float vx = x * v._11 + y * v._21 + z * v._31 + v._41;
+            const float vy = x * v._12 + y * v._22 + z * v._32 + v._42;
+            const float vz = x * v._13 + y * v._23 + z * v._33 + v._43;
+            const float vw = x * v._14 + y * v._24 + z * v._34 + v._44;
+            const float cx = vx * p._11 + vy * p._21 + vz * p._31 + vw * p._41;
+            const float cy = vx * p._12 + vy * p._22 + vz * p._32 + vw * p._42;
+            const float cw = vx * p._14 + vy * p._24 + vz * p._34 + vw * p._44;
+            if (cw <= 0.01f)
+                return false;
+            const float nx = cx / cw, ny = cy / cw;
+            if (std::abs(nx) > 1.2f || std::abs(ny) > 1.2f)
+                return false;
+            out = ImVec2((nx + 1.0f) * 0.5f * W, (1.0f - ny) * 0.5f * H);
+            return out.x >= 0.0f && out.y >= 0.0f && out.x <= W && out.y <= H;
+        };
+        gui->SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+        gui->SetNextWindowSize(ImVec2(W, H), ImGuiCond_Always);
+        gui->SetNextWindowBgAlpha(0.0f);
+        const ImGuiWindowFlags f = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                                   ImGuiWindowFlags_NoBackground;
+        if (!gui->Begin("##fpui_questmarks", nullptr, f))
+        {
+            gui->End();
+            return;
+        }
+        // World marker is the 128 px sculpted-gold pin. @2x at UI scale >= 1.5.
+        auto icon = [&](const char* stem) -> IDirect3DTexture8* { return QuestIcon(ctx, stem, 128, k); };
+        const uint32_t me = party->GetMemberTargetIndex(0);
+        const bool haveMe = ent->GetRawEntity(me) != nullptr;
+        const float mx = haveMe ? ent->GetLocalPositionX(me) : 0.0f;
+        const float my = haveMe ? ent->GetLocalPositionY(me) : 0.0f;
+        const float mz = haveMe ? ent->GetLocalPositionZ(me) : 0.0f;
+        const float wave = std::sin(static_cast<float>(::GetTickCount64()) * 0.004f);
+        const float px  = std::max(16.0f, 22.0f * k);
+        // World height that is 128px (times UI scale) at 8 yalms, so the 3D pin shrinks as you walk away.
+        float worldH = 1.0f;
+        {
+            const float yScale = std::fabs(p._22);
+            const float vh     = ctx.camera.viewport.Height > 1 ? static_cast<float>(ctx.camera.viewport.Height) : H;
+            if (yScale > 0.05f && vh > 1.0f)
+                worldH = (128.0f * k) * 16.0f / (yScale * vh);
+            worldH = std::clamp(worldH, 0.35f, 2.5f);
+        }
+        const float bobFrac = (wave * 0.5f + 0.5f) * 0.10f;
+        const Rgba gold = ember::Themed(0xf2c45aff);
+        const Rgba ink{0.06f, 0.07f, 0.14f, 0.86f};
+        bool fontUp = false;
+        // The 0x900 walk is the 500 ms rebuild above. Each frame only projects that short list.
+        // Players (0x01) and monsters (0x10) stay unmarked.
+        for (const uint32_t i : markIndex_)
+        {
+            if (ent->GetRawEntity(i) == nullptr || (ent->GetSpawnFlags(i) & 0x11u) != 0)
+                continue;
+            const char* nm = ent->GetName(i);
+            if (nm == nullptr)
+                continue;
+            const auto stemIt = markStem_.find(Fold(nm));
+            if (stemIt == markStem_.end())
+                continue;
+            // The game's render bit, then real distance. The old scale stopped at 35% after 40 yalms,
+            // so a pin across the square stayed about as big as one next to you, and it never cared
+            // about the wall in between.
+            if (!haveMe || !rendered::IsRendered(ent->GetRenderFlags0(i)))
+                continue;
+            const float ex   = ent->GetLocalPositionX(i) - mx;
+            const float ey   = ent->GetLocalPositionY(i) - my;
+            const float ez   = ent->GetLocalPositionZ(i) - mz;
+            const float dist = std::sqrt(ex * ex + ey * ey + ez * ez);
+            if (dist < 0.05f || dist > 30.0f)
+                continue;
+            const float head = std::clamp(ent->GetModelSize(i) * 1.15f, 2.0f, 4.5f);
+            if ((ctx.ring.hooked || ctx.ring.front) && ctx.questPins.pins.size() < 64)
+            {
+                if (IDirect3DTexture8* tex = icon(stemIt->second); tex != nullptr)
+                {
+                    QuestPin pin;
+                    pin.x      = ent->GetLocalPositionX(i);
+                    pin.y      = ent->GetLocalPositionZ(i) - head - bobFrac * worldH;
+                    pin.z      = ent->GetLocalPositionY(i);
+                    pin.height = worldH;
+                    pin.tex    = tex;
+                    ctx.questPins.pins.push_back(pin);
+                    ctx.questPins.want = true;
+                    continue;
+                }
+            }
+            ImVec2 at;
+            if (!project(ent->GetLocalPositionX(i), ent->GetLocalPositionZ(i) - head, ent->GetLocalPositionY(i), at))
+                continue;
+            // Full size through 8 yalms, then 8/distance. At 30 yalms that is about a quarter, and
+            // anything farther was already skipped.
+            const float frac = dist <= 8.0f ? 1.0f : 8.0f / dist;
+            const float s    = std::floor(128.0f * k * frac + 0.5f);
+            if (s < 1.0f)
+                continue;
+            const float bob = bobFrac * s;
+            const ImVec2 pos(std::floor(at.x - s * 0.5f), std::floor(at.y - s - bob));
+            if (IDirect3DTexture8* tex = icon(stemIt->second); tex != nullptr)
+            {
+                ui::ImageAt(gui, tex, pos, ImVec2(s, s), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
+                continue;
+            }
+            if (!fontUp)
+            {
+                gui->PushFont(nullptr, px);
+                fontUp = true;
+            }
+            const ImVec2 ts = gui->CalcTextSize("!");
+            const float x = std::floor(at.x - ts.x * 0.5f);
+            const float y = std::floor(at.y - ts.y - 4.0f * k - bob);
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx)
+                    if (dx != 0 || dy != 0)
+                        ember::Text(gui, ImVec2(x + static_cast<float>(dx), y + static_cast<float>(dy)), ink, "!");
+            ember::Text(gui, ImVec2(x, y), gold, "!");
+        }
+        if (fontUp)
+            gui->PopFont();
+        gui->Dummy(ImVec2(0, 0));
+        gui->End();
+    }
+
     // ---------------------------------------------------------------- panel
-    void QuestModule::Render(Context& ctx, IGuiManager* gui)
+    void QuestModule::Render(Context& ctx, host::Gui* gui)
     {
         ctxSave_ = &ctx;
         if (!show_)
+        {
+            DrawMarks(ctx, gui);
             return;
+        }
         const auto& t = ember::T();
         const float s = ctx.layout.screenH / 1080.0f;
-        const double now = Now();
-        const float dt = static_cast<float>(std::clamp(now - lastAt_, 0.0, 0.1));
-        lastAt_ = now;
-        // Slide: t_ eases toward open / closed (easeInOutCubic on the shown value).
-        const float target = open_ ? 1.0f : 0.0f;
-        slide_ += (target - slide_) * (1.0f - std::exp(-dt * 14.0f));
-        if (std::abs(target - slide_) < 0.001f)
-            slide_ = target;
-        const float e  = slide_ < 0.5f ? 4 * slide_ * slide_ * slide_ : 1 - std::pow(-2 * slide_ + 2, 3.0f) / 2;
-        const float W  = width_ * s, M = 12.0f * s, top = 150.0f * s;
-        const float px = ctx.layout.screenW - M - W + (1.0f - e) * (W + M);
-        const float maxBottom = (ctx.layout.dock.w > 0 ? ctx.layout.dock.y : ctx.layout.screenH) - 24.0f * s;
 
         // Rows to show: tracked quests (pinned first is the order of the set: tracked, then by log / name).
         std::vector<int> list;
@@ -364,44 +805,36 @@ namespace farplaneui
             return qa.log != qb.log ? qa.log < qb.log : qa.name < qb.name;
         });
 
-        const float tabW = 18.0f * s, tabH = 64.0f * s;
-        const float h    = std::max(tabH + 8.0f * s, std::min(contentH_, maxBottom - top));
-        const float tabX = e > 0.0f ? px - tabW - 4.0f * s : ctx.layout.screenW - tabW - 2.0f;
-        const float tabY = top + std::min(h, maxBottom - top) * 0.5f - tabH * 0.5f;
-        const ImVec2 mouse = gui->GetIO().MousePos;
-        const bool overTab   = mouse.x >= tabX && mouse.x < tabX + tabW && mouse.y >= tabY && mouse.y < tabY + tabH;
-        const bool overPanel = e > 0.0f && mouse.x >= px && mouse.x < px + W && mouse.y >= top && mouse.y < top + h;
-        const float winX = std::min(tabX, px);
-        gui->SetNextWindowPos(ImVec2(winX, top), ImGuiCond_Always);
-        gui->SetNextWindowSize(ImVec2(ctx.layout.screenW - winX, h), ImGuiCond_Always);
+        ember::rail::Get().SetWidth("quests", width_);
+        const ember::rail::PanelSlide slide = ember::rail::SlideOf("quests", std::max(contentH_, 80.0f));
+        if (!slide.visible)
+        {
+            DrawMarks(ctx, gui);
+            return;
+        }
+        const float e   = slide.e;
+        const float W   = slide.w;
+        const float top = slide.y;
+        const float px  = slide.x;
+        const float h   = slide.h;
+        const float winX = slide.winX;
+        const bool overPanel = e >= 1.0f;
+        gui->SetNextWindowPos(ImVec2(slide.winX, slide.winY), ImGuiCond_Always);
+        gui->SetNextWindowSize(ImVec2(std::max(1.0f, slide.winW), std::max(1.0f, slide.winH)), ImGuiCond_Always);
         ImGuiWindowFlags f = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings |
                              ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus |
-                             ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar;
-        if (!overTab && !overPanel)
-            f |= ImGuiWindowFlags_NoInputs; // clicks pass through to the game everywhere else
+                             ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove;
+        if (e < 1.0f)
+            f |= ImGuiWindowFlags_NoInputs;
         gui->PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         if (gui->Begin("##fpui_quests", nullptr, f))
         {
-            // Tab: rounded, amber edge, ember accent on its left, chevron.
-            ember::RoundRect(gui, ImVec2(tabX, tabY), ImVec2(tabW, tabH), t.glass, t.amber, tabW * 0.5f, 1.0f);
-            if (ctx.white != nullptr)
-                ui::ImageAt(gui, ctx.white, ImVec2(tabX + 2, tabY + tabH * 0.25f), ImVec2(2, tabH * 0.5f), ImVec2(0, 0), ImVec2(1, 1), t.ember, 0.8f);
-            ember::TextCenter(gui, tabX + tabW * 0.5f + 1, tabY + (tabH - gui->GetTextLineHeight()) * 0.5f, t.amber, open_ ? ">" : "<");
-            gui->SetCursorScreenPos(ImVec2(tabX, tabY));
-            if (gui->InvisibleButton("##qtab", ImVec2(tabW, tabH)))
-            {
-                open_ = !open_;
-                ctx.MarkDirty();
-            }
-            if (gui->IsItemHovered())
-                gui->SetTooltip(open_ ? "Hide quests (/fpui quests)" : "Show quests (/fpui quests)");
-
             if (e > 0.0f)
             {
                 if (overPanel && gui->GetIO().MouseWheel != 0.0f)
                     scroll_ = std::max(0.0f, scroll_ - gui->GetIO().MouseWheel * 40.0f * s);
                 scroll_ = std::min(scroll_, std::max(0.0f, contentH_ - h));
-                ember::RoundRect(gui, ImVec2(px, top), ImVec2(W, h), t.glass, t.edge, 10.0f * s, 1.0f);
+                ember::rail::PopFrame frame(ctx, gui, slide, 10.0f * s);
                 const float pad = 16.0f * s, iw = W - 2 * pad;
                 float y = top + pad - scroll_;
                 // Header: Quests + count pill + hint, divider.
@@ -426,9 +859,7 @@ namespace farplaneui
                 if (list.empty())
                 {
                     gui->PushFont(nullptr, std::max(9.0f, 11.0f * s));
-                    const char* msg = quests_.empty() ? "No quest data."
-                                      : active_.empty() ? "No quests yet. Zone once so the server sends your quest log."
-                                                        : "Nothing tracked. Pick quests in /fpui > Quests.";
+                    const char* msg = questtext::Empty(!quests_.empty(), !active_.empty(), !seenLog_.empty());
                     for (const auto& l : Wrap(gui, msg, iw, 3))
                     {
                         ember::Text(gui, ImVec2(px + pad, y), t.dim, l.c_str());
@@ -437,6 +868,8 @@ namespace farplaneui
                     gui->PopFont();
                 }
                 const int maxShown = expanded_ ? 999 : 3;
+                const float iconS = std::floor(24.0f * s + 0.5f);
+                const float glyph = iconS + 6.0f * s;
                 int shown = 0;
                 for (const int q : list)
                 {
@@ -455,29 +888,39 @@ namespace farplaneui
                     const std::string stepText = st != nullptr ? st->text : total > 0 ? "All steps done - finish it to complete the quest."
                                                                                        : (qd.startNpc.empty() ? std::string("No step list for this quest yet.")
                                                                                                               : "Started by " + qd.startNpc + " in " + qd.startZone + " (" + qd.startGrid + ").");
-                    const auto lines = Wrap(gui, stepText, iw - 22 * s, 2);
+                    const auto lines = Wrap(gui, stepText, std::max(40.0f, iw - glyph), 2);
                     gui->PopFont();
                     const float cardH = titleH + smallH + smallH * static_cast<float>(lines.size()) + (total > 1 ? 12 * s : 0) + 14 * s;
-                    ember::RoundRect(gui, ImVec2(px + pad - 6 * s, y0 - 4 * s), ImVec2(iw + 12 * s, cardH), ember::Hex(0xcf733e22), ember::Hex(0xe6b47950), 8 * s, 1.0f);
-                    // star (click: untrack)
-                    gui->PushFont(nullptr, std::max(10.0f, 12.0f * s));
-                    ember::Text(gui, ImVec2(px + pad, y), ember::Hex(0xf2c45aff), "*");
-                    gui->SetCursorScreenPos(ImVec2(px + pad - 2, y));
+                    ember::RoundRect(gui, ImVec2(px + pad - 6 * s, y0 - 4 * s), ImVec2(iw + 12 * s, cardH), ember::Themed(0xcf733e22), ember::Themed(0xe6b47950), 8 * s, 1.0f);
+                    // 24 px state icon (click: untrack). Tracked rows are accepted, so this is progress.
+                    const char* stem = QuestIconStem(false, false, false, false, true, qd.repeatable);
+                    const float textX = px + pad + glyph;
+                    const float textW = std::max(40.0f, iw - glyph);
+                    if (IDirect3DTexture8* ic = QuestIcon(ctx, stem, 24, s); ic != nullptr)
+                        ui::ImageAt(gui, ic, ImVec2(std::floor(px + pad), std::floor(y)), ImVec2(iconS, iconS), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
+                    else
+                    {
+                        gui->PushFont(nullptr, std::max(10.0f, 12.0f * s));
+                        ember::Text(gui, ImVec2(px + pad, y), ember::Themed(0xf2c45aff), "*");
+                        gui->PopFont();
+                    }
+                    gui->SetCursorScreenPos(ImVec2(px + pad, y));
                     gui->PushID(q);
-                    if (gui->InvisibleButton("##star", ImVec2(14 * s, titleH)))
+                    if (gui->InvisibleButton("##star", ImVec2(iconS, iconS)))
                     {
                         tracked_.erase(q);
                         stateDirty_ = true;
                     }
                     if (gui->IsItemHovered())
-                        gui->SetTooltip("Untrack");
-                    ember::Text(gui, ImVec2(px + pad + 16 * s, y), t.ivory, qd.name.c_str());
-                    // title: right-click = step done, ctrl+right-click = undo
-                    gui->SetCursorScreenPos(ImVec2(px + pad + 16 * s, y));
-                    gui->InvisibleButton("##title", ImVec2(iw - 16 * s, titleH));
+                        ember::rail::Tip(gui, "In progress. Click to untrack.");
+                    gui->PushFont(nullptr, std::max(10.0f, 12.0f * s));
+                    ember::Text(gui, ImVec2(textX, y), t.ivory, qd.name.c_str());
+                    // title: right-click = step done, shift+right-click = undo
+                    gui->SetCursorScreenPos(ImVec2(textX, y));
+                    gui->InvisibleButton("##title", ImVec2(textW, titleH));
                     if (gui->IsItemHovered())
                     {
-                        gui->SetTooltip("Right-click: step done   Shift+right-click: undo a step");
+                        ember::rail::Tip(gui, "Right-click: step done   Shift+right-click: undo a step");
                         if (gui->IsMouseClicked(ImGuiMouseButton_Right))
                             SetStep(ctx, q, n + (gui->GetIO().KeyShift ? -1 : 1), true);
                     }
@@ -487,18 +930,18 @@ namespace farplaneui
                     gui->PushFont(nullptr, std::max(9.0f, 10.0f * s));
                     const std::string where = std::string(qd.log >= 0 && qd.log < 7 ? kLogNames[qd.log] : "Quest") +
                                               (st != nullptr && !st->zone.empty() ? "  -  " + st->zone + (st->grid.empty() ? "" : " (" + st->grid + ")") : "");
-                    ember::Text(gui, ImVec2(px + pad + 16 * s, y), t.muted, where.c_str());
+                    ember::Text(gui, ImVec2(textX, y), t.muted, where.c_str());
                     y += smallH;
                     for (const auto& l : lines)
                     {
-                        ember::Text(gui, ImVec2(px + pad + 16 * s, y), t.dim, l.c_str());
+                        ember::Text(gui, ImVec2(textX, y), t.dim, l.c_str());
                         y += smallH;
                     }
                     if (total > 1)
                     {
                         y += 3 * s;
-                        const float bw = iw - 16 * s - 40 * s;
-                        ember::Bar(ctx, gui, ImVec2(px + pad + 16 * s, y + 1), ImVec2(bw, 6 * s), static_cast<float>(std::min(n - 1, total)) / total, t.ember);
+                        const float bw = std::max(20.0f, textW - 40 * s);
+                        ember::Bar(ctx, gui, ImVec2(textX, y + 1), ImVec2(bw, 6 * s), static_cast<float>(std::min(n - 1, total)) / total, t.ember);
                         char pr[16]{};
                         ::sprintf_s(pr, "%d/%d", std::min(n - 1, total), total);
                         ember::TextRight(gui, px + pad + iw, y + 4 * s - gui->GetTextLineHeight() * 0.5f, t.amber, pr);
@@ -526,14 +969,25 @@ namespace farplaneui
         }
         gui->End();
         gui->PopStyleVar();
+        DrawMarks(ctx, gui);
     }
 
     // ---------------------------------------------------------------- settings: pick what to track
-    void QuestModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void QuestModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
-        bool ch = g.Toggle("Enabled", "Quest panel on the right edge (Alt+Q with /bind !q /fpui quests).", show_);
-        ch |= g.Toggle("Open", "Panel slid in (the tab on the edge toggles it too).", open_);
+        bool ch = g.Toggle("Enabled", "Quest panel on the right rail (Alt+Q with /bind !q /fpui quests).", show_);
+        open_ = ember::rail::Get().IsOpen("quests");
+        const bool wasOpen = open_;
+        g.Toggle("Open", "Panel slid in. The right rail tab toggles it too. Opening it closes the tracker.", open_);
+        if (open_ != wasOpen)
+        {
+            if (open_)
+                ember::rail::Get().Open("quests");
+            else
+                ember::rail::Get().Close("quests");
+        }
+        ch |= g.Toggle("NPC marks", "A gold pin over an NPC who can start a quest this character has not accepted. A one-time quest uses the ! pin. A repeatable quest uses the cycle pin, and still shows after you finish it, until you accept it again. One-time quests stay unmarked once completed. The pin is full size up close, shrinks as you walk away, and hides past about 30 yalms. A wall in front of the NPC hides it. Uses the saved quest log. A noted level is required when your job level is known. Artifact armor and Unlocking a Myth only mark while that job is your main job. A job unlock still marks on any job. A subjob does not count. Fame and earlier quests are not checked.", marks_);
         ch |= g.Slider("Width", "Panel width at 1080p.", width_, 220.0f, 480.0f, "%.0f");
         if (ch)
             ctx.MarkDirty();
@@ -541,7 +995,7 @@ namespace farplaneui
         g.Info("Character", char_.empty() ? "not logged in" : char_.c_str());
         g.Section("Your quests - tick to track");
         if (active_.empty())
-            g.Info("Quest log", "Empty so far. Zone once so the server sends your quest log.");
+            g.Info("Quest log", questtext::Empty(!quests_.empty(), false, !seenLog_.empty()));
         std::vector<int> list(active_.begin(), active_.end());
         std::sort(list.begin(), list.end(), [&](int a, int b) {
             const auto ia = quests_.find(a), ib = quests_.find(b);
@@ -586,7 +1040,7 @@ namespace farplaneui
                 if (gui->SmallButton(">"))
                     SetStep(ctx, q, n + 1, false);
                 if (n <= total && gui->IsItemHovered())
-                    gui->SetTooltip("%s", it->second.steps[static_cast<size_t>(n - 1)].text.c_str());
+                    ember::rail::Tip(gui, "%s", it->second.steps[static_cast<size_t>(n - 1)].text.c_str());
             }
             gui->PopID();
         }
@@ -607,28 +1061,53 @@ namespace farplaneui
         }
     }
 
-    void QuestModule::Load(IConfigurationManager* cfg, const char* alias)
+    void QuestModule::Load(host::Config* cfg, const char* alias)
     {
         show_  = cfg->GetBool(alias, "quests", "show", show_);
         open_  = cfg->GetBool(alias, "quests", "open", open_);
+        marks_ = cfg->GetBool(alias, "quests", "marks", marks_);
         width_ = std::clamp(cfg->GetFloat(alias, "quests", "width", width_), 220.0f, 480.0f);
-        slide_ = open_ ? 1.0f : 0.0f;
+        ember::rail::Install();
+        if (open_ && show_)
+            ember::rail::Get().Open("quests");
     }
-    void QuestModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void QuestModule::Save(host::Config* cfg, const char* alias) const
     {
         ui::SetB(cfg, alias, "quests", "show", show_);
         ui::SetB(cfg, alias, "quests", "open", open_);
+        ui::SetB(cfg, alias, "quests", "marks", marks_);
         ui::SetF(cfg, alias, "quests", "width", width_);
     }
     auto QuestModule::Command(Context& ctx, const std::vector<std::string>& args) -> bool
     {
         const std::string sub = args.empty() ? std::string() : ui::Lower(args[0]);
         if (sub.empty() || sub == "toggle")
-            open_ = !open_;
+        {
+            ember::rail::Get().Toggle("quests");
+            open_ = ember::rail::Get().IsOpen("quests");
+            return true;
+        }
         else if (sub == "open" || sub == "close")
-            open_ = sub == "open";
+        {
+            if (sub == "open")
+                ember::rail::Get().Open("quests");
+            else
+                ember::rail::Get().Close("quests");
+            open_ = ember::rail::Get().IsOpen("quests");
+            return true;
+        }
         else if (sub == "show" || sub == "hide")
             show_ = sub == "show";
+        else if (sub == "marks")
+        {
+            if (args.size() > 1)
+                marks_ = ui::Lower(args[1]) != "off" && ui::Lower(args[1]) != "0";
+            else
+                marks_ = !marks_;
+            ctx.Print(marks_ ? "Quests: NPC marks on." : "Quests: NPC marks off.");
+            ctx.MarkDirty();
+            return true;
+        }
         else if (sub == "next" || sub == "back")
         {
             // the first tracked quest (panel order)
@@ -643,13 +1122,36 @@ namespace farplaneui
         }
         else if (sub == "debug")
         {
-            ctx.Print("Quests: " + dataStatus_ + "; " + std::to_string(active_.size()) + " active, " + std::to_string(tracked_.size()) + " tracked, " +
-                      std::to_string(completed_.size()) + " completed; state " + (char_.empty() ? std::string("-") : StatePath(ctx)));
+            std::string logs;
+            for (const int l : seenLog_)
+                logs += (logs.empty() ? "" : ",") + std::to_string(l);
+            std::string extra;
+            auto* mm    = ctx.core != nullptr ? ctx.core->GetMemoryManager() : nullptr;
+            auto* tgt   = mm != nullptr ? mm->GetTarget() : nullptr;
+            auto* ent   = mm != nullptr ? mm->GetEntity() : nullptr;
+            auto* party = mm != nullptr ? mm->GetParty() : nullptr;
+            if (tgt != nullptr && ent != nullptr)
+            {
+                const uint32_t idx = tgt->GetTargetIndex(tgt->GetIsSubTargetActive() != 0 ? 1u : 0u);
+                if (ent->GetRawEntity(idx) != nullptr)
+                {
+                    const char* nm = ent->GetName(idx);
+                    const std::string folded = nm != nullptr ? Fold(nm) : std::string();
+                    extra = " target=" + (nm != nullptr && nm[0] != '\0' ? std::string(nm) : std::string("?")) + " idx=" + std::to_string(idx) +
+                            " flags=" + std::to_string(ent->GetSpawnFlags(idx)) +
+                            (markStem_.count(folded) != 0 ? std::string(" marked ") + markStem_.at(folded) : std::string(" unmarked"));
+                }
+            }
+            const int zone = party != nullptr ? static_cast<int>(party->GetMemberZone(0)) : 0;
+            ctx.Print("Quests: " + dataStatus_ + "; " + std::to_string(active_.size()) + " active, " + std::to_string(completed_.size()) +
+                      " completed; saved=" + (haveState_ ? std::string("yes") : std::string("no")) + " logs=" + (logs.empty() ? std::string("-") : logs) +
+                      " zone=" + std::to_string(zone) + " npcs=" + std::to_string(markStem_.size()) + (ctx.camera.Fresh() ? " camera=fresh" : " camera=stale") +
+                      extra);
             return true;
         }
         else
         {
-            ctx.Print("/fpui quests [open|close|show|hide] | next | back | debug   (tick quests to track in /fpui > Quests)");
+            ctx.Print("/fpui quests [open|close|show|hide|marks] | next | back | debug   (tick quests to track in /fpui > Quests)");
             return true;
         }
         ctx.MarkDirty();

@@ -10,6 +10,7 @@
  * TP per round are rolling averages of the last rounds, so haste and gear changes are picked up.
  */
 #include "common.hpp"
+#include "../ember.hpp"
 
 #include <chrono>
 #include <numeric>
@@ -53,13 +54,96 @@ namespace farplaneui
                 v.pop_front();
         }
         const Rgba kDim{art::amber.r, art::amber.g, art::amber.b, 0.75f};
+        const Rgba kFull{0.55f, 0.82f, 0.62f, 1.0f};
+
+        // "MP full in Ns" under a rest. Empty when HP and MP are already full, so the pill does not grow.
+        auto RestingNote(Context& ctx, double left, uint32_t hp, uint32_t mp, uint32_t hpGain, uint32_t mpGain) -> std::string
+        {
+            auto* mm = ctx.core->GetMemoryManager();
+            auto* player = mm != nullptr ? mm->GetPlayer() : nullptr;
+            const uint32_t hpMax = player != nullptr ? player->GetHPMax() : 0;
+            const uint32_t mpMax = player != nullptr ? player->GetMPMax() : 0;
+            if (hp >= hpMax && (mpMax == 0 || mp >= mpMax))
+                return {};
+            const bool useMp = mpMax > 0;
+            const uint32_t cur = useMp ? mp : hp;
+            const uint32_t max = useMp ? mpMax : hpMax;
+            const uint32_t gain = useMp ? mpGain : hpGain;
+            char b[48]{};
+            if (cur >= max)
+                ::sprintf_s(b, "%s full", useMp ? "MP" : "HP");
+            else if (gain == 0)
+                ::sprintf_s(b, "%s full in ...", useMp ? "MP" : "HP");
+            else
+            {
+                const double ticksLeft = std::ceil(static_cast<double>(max - cur) / static_cast<double>(gain));
+                const int secs = static_cast<int>(std::ceil((ticksLeft - 1.0) * kTickInterval + std::max(0.0, left)));
+                ::sprintf_s(b, "%s full in %ds", useMp ? "MP" : "HP", secs);
+            }
+            return b;
+        }
+
+        auto Ellipsize(host::Gui* gui, std::string t, float maxW) -> std::string
+        {
+            if (t.empty() || gui->CalcTextSize(t.c_str()).x <= maxW)
+                return t;
+            while (t.size() > 1 && gui->CalcTextSize((t + "...").c_str()).x > maxW)
+            {
+                t.pop_back();
+                while (!t.empty() && (static_cast<unsigned char>(t.back()) & 0xC0u) == 0x80u)
+                    t.pop_back();
+            }
+            t += "...";
+            return t;
+        }
+
+        // One line in the band above the track. Left label, optional middle, right figures on the same top.
+        void DrawOnBand(host::Gui* gui, const Context& ctx, const PillInner& in, float textTop,
+            const std::string& left, const Rgba& leftC, const std::string& mid, const Rgba& midC,
+            const std::string& right, const Rgba& rightC)
+        {
+            const float namePx = std::max(1.0f, ctx.layout.nameFontPx);
+            const float bodyPx = std::max(1.0f, ctx.layout.bodyFontPx);
+            const float numPx = std::max(1.0f, ctx.layout.numFontPx);
+            const float gap = 8.0f;
+            float rightW = 0.0f;
+            if (!right.empty())
+            {
+                ember::style::ScopedFont font(gui, ember::style::EmberFont::Number, numPx);
+                rightW = gui->CalcTextSize(right.c_str()).x;
+            }
+            float midW = 0.0f;
+            if (!mid.empty())
+            {
+                ember::style::ScopedFont font(gui, ember::style::EmberFont::Body, bodyPx);
+                midW = gui->CalcTextSize(mid.c_str()).x;
+            }
+            const float room = std::max(8.0f, in.text.w - rightW - (right.empty() ? 0.0f : gap) - midW - (mid.empty() ? 0.0f : gap));
+            {
+                ember::style::ScopedFont font(gui, ember::style::EmberFont::BodyBold, namePx);
+                const std::string shown = Ellipsize(gui, left, room);
+                ember::Text(gui, ImVec2(in.text.x, textTop), leftC, shown.c_str());
+                if (!mid.empty())
+                {
+                    // Width was measured in the body font; place it after the name.
+                    const float nx = in.text.x + gui->CalcTextSize(shown.c_str()).x + gap;
+                    ember::style::ScopedFont midFont(gui, ember::style::EmberFont::Body, bodyPx);
+                    ember::Text(gui, ImVec2(nx, textTop), midC, mid.c_str());
+                }
+            }
+            if (!right.empty())
+            {
+                ember::style::ScopedFont font(gui, ember::style::EmberFont::Number, numPx);
+                ember::Text(gui, ImVec2(in.text.x + in.text.w - rightW, textTop), rightC, right.c_str());
+            }
+        }
     } // namespace
 
-    void TicksModule::Load(IConfigurationManager* cfg, const char* alias)
+    void TicksModule::Load(host::Config* cfg, const char* alias)
     {
         mod::LoadDock(cfg, alias, "ticks", show_, docked_, locked_, user_);
     }
-    void TicksModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void TicksModule::Save(host::Config* cfg, const char* alias) const
     {
         mod::SaveDock(cfg, alias, "ticks", show_, docked_, locked_, user_);
     }
@@ -70,7 +154,7 @@ namespace farplaneui
         ctx.Print("/fpui ticks [show|hide|dock|undock|lock|unlock]");
         return true;
     }
-    void TicksModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void TicksModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         mod::DockSettings(g, ctx, show_, docked_, locked_);
@@ -81,17 +165,15 @@ namespace farplaneui
     }
 
     // Our melee rounds. Action packet: actor id at bit 40 (32 bits), category at bit 82 (4 bits).
-    void TicksModule::IncomingPacket(Context& ctx, uint16_t id, uint32_t size, const uint8_t* data)
+    void TicksModule::IncomingPacket(Context& ctx, const packets::Packet&)
     {
-        if (id != 0x028 || data == nullptr || size < 0x0B)
+        if (ctx.action == nullptr)
             return;
         auto* mm    = ctx.core->GetMemoryManager();
         auto* party = mm != nullptr ? mm->GetParty() : nullptr;
         if (party == nullptr)
             return;
-        const uint32_t actor    = static_cast<uint32_t>(data[5] | (data[6] << 8) | (data[7] << 16)) | (static_cast<uint32_t>(data[8]) << 24);
-        const uint32_t category = (data[0x0A] >> 2) & 0x0Fu;
-        if (category != 1 || actor != party->GetMemberServerId(0))
+        if (ctx.action->category != action::kMeleeAttack || ctx.action->actor != party->GetMemberServerId(0))
             return;
         const double now  = Now();
         const uint32_t tp = party->GetMemberTP(0);
@@ -150,116 +232,114 @@ namespace farplaneui
         lastMp_  = mp;
     }
 
-    void TicksModule::Render(Context& ctx, IGuiManager* gui)
+    void TicksModule::Render(Context& ctx, host::Gui* gui)
     {
         ctx.ticksPanel = show_;
         if (!show_)
             return;
-        // Resting: a second line under the bar ("MP full in 42s"); the panel grows upward by it so its
-        // bottom stays level with the other strip panels.
+        // The second rest line ("MP full in 42s") grows the glass upward. "Full" has no second line,
+        // so that word stays inside the pill instead of sitting on the rim.
+        const bool casting = ctx.castStrip.want;
+        const double left = nextTick_ - Now();
+        const std::string below = resting_ && !casting ? RestingNote(ctx, left, lastHp_, lastMp_, lastHpGain_, lastMpGain_) : std::string();
         Rect dock = ctx.layout.ticks;
-        const bool casting = ctx.castStrip.want; // the cast bar takes the panel while you cast
-        if (resting_ && !casting)
+        if (!below.empty())
         {
-            const float extra = gui->GetTextLineHeight() + 2.0f;
-            dock.y -= extra, dock.h += extra;
+            const float extra = std::ceil(std::max(1.0f, ctx.layout.bodyFontPx) * ember::style::TextScaleNow()) + 6.0f;
+            dock.y -= extra;
+            dock.h += extra;
         }
-        auto p = mod::BeginPanel(ctx, gui, "##fpui_ticks", nullptr, docked_, dock, user_, locked_, 0.82f, false);
+        auto p = mod::BeginPanel(ctx, gui, "##fpui_ticks", nullptr, docked_, dock, user_, locked_, 0.82f, false, 0, true, true);
         if (p.open)
         {
-            std::string below;
-            const ImVec2 row  = gui->GetCursorScreenPos();
-            const float width = gui->GetContentRegionAvail().x;
-            float frac        = 0.0f;
-            Rgba barColor     = art::orb_cyan;
+            const ImVec2 wp = gui->GetWindowPos(), ws = gui->GetWindowSize();
+            const PillInner in = DockPill(ctx.layout, ctx.layout.ticksIn, docked_, Rect{wp.x, wp.y, ws.x, ws.y}, false);
+            float textH = std::max(1.0f, ctx.layout.nameFontPx);
+            float textTop = in.band.y;
+            {
+                ember::style::ScopedFont font(gui, ember::style::EmberFont::BodyBold, textH);
+                textH = gui->GetTextLineHeight();
+                textTop = TextTopInBand(in.band, textH);
+            }
+            float frac = 0.0f;
+            Rgba barColor = art::orb_cyan;
             if (casting)
             {
                 const auto& c = ctx.castStrip;
-                gui->TextColored(ToVec4(c.color), "%s", c.label.c_str());
-                if (!c.right.empty())
-                {
-                    gui->SameLine(std::max(0.0f, width - gui->CalcTextSize(c.right.c_str()).x));
-                    gui->TextColored(ToVec4(art::gold_hi), "%s", c.right.c_str());
-                }
-                frac     = c.frac;
+                DrawOnBand(gui, ctx, in, textTop, c.label, c.color, {}, kDim, c.right, art::gold_hi);
+                frac = c.frac;
                 barColor = c.color;
             }
             else if (engaged_)
             {
-                RenderAttack(ctx, gui, width, frac);
+                RenderAttack(ctx, gui, in, textTop, frac);
                 barColor = art::ember;
             }
             else if (resting_)
-                RenderResting(ctx, gui, width, frac, below);
+            {
+                RenderResting(ctx, gui, in, textTop, frac);
+                barColor = art::orb_cyan;
+            }
             else
-                gui->TextDisabled("Resting  -");
-            gui->SetCursorScreenPos(ImVec2(row.x, row.y + gui->GetTextLineHeight() + 4.0f)); // same rows as the strip
-            mod::StripBar(ctx, gui, frac, barColor);
+                DrawOnBand(gui, ctx, in, textTop, "Resting  -", kDim, {}, kDim, {}, kDim);
+            if (in.track.w >= 1.0f && in.track.h >= 1.0f)
+                mod::DrawBar(ctx, gui, ImVec2(in.track.x, in.track.y), ImVec2(in.track.w, in.track.h), frac, barColor, 1.0f, false);
             if (!below.empty())
             {
-                gui->SetCursorScreenPos(ImVec2(row.x, gui->GetCursorScreenPos().y + 2.0f));
-                gui->TextColored(ToVec4(kDim), "%s", below.c_str());
+                ember::style::ScopedFont font(gui, ember::style::EmberFont::Body, std::max(1.0f, ctx.layout.bodyFontPx));
+                const float th = gui->GetTextLineHeight();
+                float by = in.pill.y - th - 2.0f;
+                const float winTop = gui->GetWindowPos().y;
+                if (by < winTop)
+                    by = winTop + 2.0f;
+                ember::Text(gui, ImVec2(in.text.x, by), kDim, below.c_str());
             }
         }
-        mod::EndPanel(p, &user_, docked_, ctx);
+        mod::EndPanel(p, &user_, docked_, ctx, "ticks");
     }
 
-    // [next tick]  MP full in Ns            +HP +MP
-    void TicksModule::RenderResting(Context& ctx, IGuiManager* gui, float width, float& frac, std::string& below)
+    // [next tick] on the shared line. The "full in" line is drawn above the pill by Render.
+    void TicksModule::RenderResting(Context& ctx, host::Gui* gui, const PillInner& in, float textTop, float& frac)
     {
-        auto* player = ctx.core->GetMemoryManager()->GetPlayer();
-        const double left  = nextTick_ - Now();
+        auto* mm = ctx.core->GetMemoryManager();
+        auto* player = mm != nullptr ? mm->GetPlayer() : nullptr;
+        const double left = nextTick_ - Now();
         const double cycle = ticks_ == 0 ? kFirstTick : kTickInterval;
-        frac               = static_cast<float>(1.0 - std::clamp(left / cycle, 0.0, 1.0));
-        const uint32_t hpMax = player != nullptr ? player->GetHPMax() : 0, mpMax = player != nullptr ? player->GetMPMax() : 0;
-        if (lastHp_ >= hpMax && (mpMax == 0 || lastMp_ >= mpMax))
-            gui->TextColored(ToVec4(Rgba{0.55f, 0.82f, 0.62f, 1.0f}), "Full");
-        else
-        {
-            gui->TextColored(ToVec4(art::orb_cyan), "%s", Clock(left).c_str());
-            // MP to full (HP for jobs without MP), from the last measured gain. Slightly long: ticks grow.
-            const bool useMp     = mpMax > 0;
-            const uint32_t cur   = useMp ? lastMp_ : lastHp_, max = useMp ? mpMax : hpMax;
-            const uint32_t gain  = useMp ? lastMpGain_ : lastHpGain_;
-            char b[48]{};
-            if (cur >= max)
-                ::sprintf_s(b, "%s full", useMp ? "MP" : "HP");
-            else if (gain == 0)
-                ::sprintf_s(b, "%s full in ...", useMp ? "MP" : "HP");
-            else
-            {
-                const double ticksLeft = std::ceil(static_cast<double>(max - cur) / gain);
-                const int secs         = static_cast<int>(std::ceil((ticksLeft - 1) * kTickInterval + std::max(0.0, left)));
-                ::sprintf_s(b, "%s full in %ds", useMp ? "MP" : "HP", secs);
-            }
-            below = b; // drawn under the bar
-        }
+        frac = static_cast<float>(1.0 - std::clamp(left / cycle, 0.0, 1.0));
+        const uint32_t hpMax = player != nullptr ? player->GetHPMax() : 0;
+        const uint32_t mpMax = player != nullptr ? player->GetMPMax() : 0;
+        const bool full = lastHp_ >= hpMax && (mpMax == 0 || lastMp_ >= mpMax);
         char gains[48]{};
         if (lastHpGain_ > 0 || lastMpGain_ > 0)
             ::sprintf_s(gains, "+%u HP  +%u MP", lastHpGain_, lastMpGain_);
-        gui->SameLine(width - gui->CalcTextSize(gains).x);
-        gui->TextColored(ToVec4(art::gold_hi), "%s", gains);
+        if (full)
+            DrawOnBand(gui, ctx, in, textTop, "Full", kFull, {}, kDim, gains, art::gold_hi);
+        else
+            DrawOnBand(gui, ctx, in, textTop, Clock(left), art::orb_cyan, {}, kDim, gains, art::gold_hi);
     }
 
     // [next swing]  Round N                 1k in Ns
-    void TicksModule::RenderAttack(Context& ctx, IGuiManager* gui, float width, float& frac)
+    void TicksModule::RenderAttack(Context& ctx, host::Gui* gui, const PillInner& in, float textTop, float& frac)
     {
-        auto* party       = ctx.core->GetMemoryManager()->GetParty();
+        auto* mm = ctx.core->GetMemoryManager();
+        auto* party = mm != nullptr ? mm->GetParty() : nullptr;
         const uint32_t tp = party != nullptr ? party->GetMemberTP(0) : 0;
         const double swing = Average(swingGaps_);
-        const double now   = Now();
-        double left        = 0.0;
+        const double now = Now();
+        double left = 0.0;
+        std::string lead = "Swing ...";
+        Rgba leadC = kDim;
         if (swing > 0 && lastRound_ != 0 && now - lastRound_ < 12.0)
         {
             left = std::max(0.0, lastRound_ + swing - now);
             frac = static_cast<float>(1.0 - std::clamp(left / swing, 0.0, 1.0));
-            gui->TextColored(ToVec4(art::orb_cyan), "%.1fs", left);
+            char b[24]{};
+            ::sprintf_s(b, "%.1fs", left);
+            lead = b;
+            leadC = art::orb_cyan;
         }
-        else
-            gui->TextColored(ToVec4(kDim), "Swing ...");
-        gui->SameLine(0.0f, 8.0f);
-        gui->TextColored(ToVec4(kDim), "Round %u", rounds_);
-
+        char round[32]{};
+        ::sprintf_s(round, "Round %u", rounds_);
         char right[48]{};
         const double perRound = Average(tpGains_);
         if (tp >= 1000)
@@ -267,12 +347,8 @@ namespace farplaneui
         else if (perRound > 0 && swing > 0)
         {
             const double roundsLeft = std::ceil((1000.0 - tp) / perRound);
-            ::sprintf_s(right, "1k in %ds", static_cast<int>(std::ceil((roundsLeft - 1) * swing + left)));
+            ::sprintf_s(right, "1k in %ds", static_cast<int>(std::ceil((roundsLeft - 1.0) * swing + left)));
         }
-        if (right[0] != '\0') // no TP number: just the time to 1000 TP (or WS ready)
-        {
-            gui->SameLine(width - gui->CalcTextSize(right).x);
-            gui->TextColored(ToVec4(tp >= 1000 ? art::ember : art::gold_hi), "%s", right);
-        }
+        DrawOnBand(gui, ctx, in, textTop, lead, leadC, round, kDim, right, tp >= 1000 ? art::ember : art::gold_hi);
     }
 } // namespace farplaneui

@@ -19,7 +19,9 @@
 #ifndef NOMINMAX
 #define NOMINMAX // windows.h min/max macros break std::min/std::max under MSVC (C2589)
 #endif
-#include "Ashita.h"
+#include "host/host.hpp"
+#include "action.hpp"
+#include "packets.hpp"
 #include <utility>
 #include <cstring>
 #include <cstdio>
@@ -27,9 +29,12 @@
 #include <cmath>
 #include <algorithm>
 #include "theme.hpp"
+#include "zonemap.hpp"
 
 #include <map>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace farplaneui
@@ -53,6 +58,70 @@ namespace farplaneui
         auto valid(void) const -> bool { return w > 1.0f && h > 1.0f; }
     };
 
+    // Slots inside one top pill. PlaceTopPills fills these for the target, resting, and XP
+    // from the same 1080p tokens. Modules draw the rects; they do not measure a second track.
+    struct PillInner
+    {
+        Rect pill;      // the layout rect (the glass)
+        Rect band;      // [pill.y, track.y) — text is centered in here
+        Rect text;      // left label, inset by the text pad
+        Rect track;     // bottom-anchored bar
+        Rect cap;       // target only: book, inside the pill
+        Rect divider;   // 1 px at the cap's left edge
+        Rect icon;      // book glyph
+        Rect rightNums; // target only: right edge is the cap minus the number pad
+    };
+
+    // y is the top of the glyphs. Name and the percent line share this y.
+    inline auto TextTopInBand(const Rect& band, float textH) -> float
+    {
+        return band.y + std::floor((band.h - textH) * 0.5f);
+    }
+
+    // scale = screenH/1080. fit is the UI scale (1 at the spec size). hasCap is the target book.
+    inline auto MakePillInner(const Rect& pill, float scale, float fit, bool hasCap) -> PillInner
+    {
+        PillInner o;
+        o.pill = pill;
+        if (!(pill.w > 1.0f) || !(pill.h > 1.0f))
+            return o;
+        if (!(scale > 0.0f))
+            scale = 1.0f;
+        if (!(fit > 0.0f))
+            fit = 1.0f;
+        const float s = scale * fit;
+        const auto fl = [](float v) { return std::floor(v); };
+        const float trackH = std::max(1.0f, fl(8.0f * s));
+        const float padBot = fl(13.0f * s);
+        const float padX   = fl(12.0f * s);
+        float ty = pill.y + pill.h - padBot - trackH;
+        if (ty < pill.y)
+            ty = pill.y;
+        if (ty + trackH > pill.y + pill.h)
+            ty = pill.y + pill.h - trackH;
+        o.track = Rect{pill.x + padX, ty, std::max(1.0f, pill.w - 2.0f * padX), trackH};
+        o.band  = Rect{pill.x, pill.y, pill.w, std::max(0.0f, o.track.y - pill.y)};
+        o.text  = Rect{pill.x + padX, o.band.y, std::max(1.0f, pill.w - 2.0f * padX), o.band.h};
+        if (!hasCap)
+            return o;
+        const float capW = std::min(pill.w, std::max(fl(28.0f * scale), fl(32.0f * s)));
+        const float icon = std::max(1.0f, fl(20.0f * s));
+        float inset = fl(8.0f * s);
+        if (inset * 2.0f > pill.h)
+            inset = std::floor(pill.h * 0.25f);
+        const float rpad = fl(10.0f * s);
+        const float stop = fl(8.0f * s);
+        o.cap = Rect{pill.x + pill.w - capW, pill.y, capW, pill.h};
+        o.divider = Rect{o.cap.x, pill.y + inset, 1.0f, std::max(1.0f, pill.h - 2.0f * inset)};
+        const float capFace = std::max(icon, capW - fl(pill.h * 0.25f));
+        o.icon = Rect{o.cap.x + fl((capFace - icon) * 0.5f), pill.y + fl((pill.h - icon) * 0.5f), icon, icon};
+        const float right = o.cap.x - rpad;
+        o.rightNums = Rect{o.text.x, o.band.y, std::max(1.0f, right - o.text.x), o.band.h};
+        o.text.w = o.rightNums.w;
+        o.track.w = std::max(1.0f, (o.cap.x - stop) - o.track.x);
+        return o;
+    }
+
     // Slots inside the bottom mask, recomputed every frame by the host from the band edges.
     // Left -> right: chat | minimap | (free) | inventory | party | equipment.
     // Strip just above the band, centred: target bar | resting ticks | points.
@@ -64,8 +133,36 @@ namespace farplaneui
         Rect chat, minimap, inventory, party, equip, dps;
         Rect dock;     // Ember Dock: the glass dock holding the band modules (w = 0 when off)
         Rect buffLane; // Ember Dock: party effects lane between the DPS column and the party
+        // The Modern layout (DockLayout): the party's own frame at the bottom right, out of the dock,
+        // only as tall as its rows and growing upward a row per member; w = 0 otherwise.
+        Rect partyFrame;
+        float partyRowH{0}; // a row's height in that frame
+        float tileRoom{0}; // Ember Dock: how far the dock's contents sit lower in it, for the theme's band of tiles
+        bool panels{false};  // the Panels layout: no dock, each of its panels in its own frame (ember::PanelFrames)
+        float panelInset{0}; // there, a frame's border around its panel
+        float frameRise{0};  // from a dock panel's top to its frame's top: tileRoom in the dock, its own frame's top in Panels
+        float pillAnchor{0}; // the top the status row stands on: the dock's, or where it would be in Panels
         Rect targetbar, ticks, points;
+        Rect castBar; // player cast bar; the same owner as the pill row (1080p logical, then floor)
+        // Inner slots for those three pills. Same tokens, one track y when the row is unmoved.
+        PillInner targetIn, ticksIn, pointsIn;
+        float pillScale{1};          // screenH/1080
+        float pillFit{1};            // UI scale; 1 is the spec row
+        float nameFontPx{13};        // Inter SemiBold, floor(13 * pillScale), before the text-size setting
+        float bodyFontPx{11};        // Inter Medium
+        float numFontPx{12};         // Oxanium SemiBold
     };
+
+    // Docked pills use the rects PlaceTopPills already filled. An undocked window builds
+    // the same inner from its own glass so the track stays on the bottom of that window.
+    inline auto DockPill(const Layout& L, const PillInner& owned, bool docked, const Rect& window, bool hasCap) -> PillInner
+    {
+        if (docked && owned.track.h >= 1.0f)
+            return owned;
+        const float scale = L.pillScale > 0.0f ? L.pillScale : 1.0f;
+        const float fit = L.pillFit > 0.0f ? L.pillFit : 1.0f;
+        return MakePillInner(window.valid() ? window : owned.pill, scale, fit, hasCap);
+    }
 
     // Small D3DX texture cache for art PNGs (artkit/, assets/) and in-memory images (item icons).
     class TextureCache
@@ -79,13 +176,36 @@ namespace farplaneui
         IDirect3DDevice8* device_{nullptr};
         std::map<std::string, Entry> files_;
         std::map<uint32_t, Entry> mem_;
+        // Under(): sub folder -> file name -> files_ entry (std::map nodes don't move). Looked up with
+        // string_view, so a hit allocates nothing.
+        struct SvHash
+        {
+            using is_transparent = void;
+            auto operator()(std::string_view s) const noexcept -> size_t { return std::hash<std::string_view>{}(s); }
+        };
+        using NameMap = std::unordered_map<std::string, Entry*, SvHash, std::equal_to<>>;
+        using FolderMap = std::unordered_map<std::string, NameMap, SvHash, std::equal_to<>>;
+        FolderMap under_;
+        // Redirect(): Under() for a sub starting with redirectFrom_ first tries it under redirectTo_, cached in
+        // redirected_ by the original sub so a hit builds no path either.
+        std::string redirectFrom_, redirectTo_;
+        FolderMap redirected_;
+        static auto Cached(const FolderMap& folders, std::string_view sub, std::string_view name) -> const Entry*;
+        auto Load(FolderMap& folders, const std::string& root, std::string_view sub, std::string_view fileSub, std::string_view name) -> const Entry*;
+        static auto Out(const Entry& e, UINT* w, UINT* h) -> IDirect3DTexture8*;
 
     public:
         void Initialize(IDirect3DDevice8* device) { device_ = device; }
         void Release(void);
         // Loads once; returns nullptr if missing (callers fall back to color-only drawing).
         auto File(const std::string& path, UINT* w = nullptr, UINT* h = nullptr) -> IDirect3DTexture8*;
-        // Image file bytes in memory (e.g. IItem::Bitmap, a BMP), keyed by id.
+        // root + sub + name + ".png", for art drawn every frame: found by (sub, name) without building the path.
+        // root must be the same on every call (the resource folder); the path is built only the first time.
+        auto Under(const std::string& root, std::string_view sub, std::string_view name, UINT* w = nullptr, UINT* h = nullptr) -> IDirect3DTexture8*;
+        // Under() looks in `to` before `from` for any sub starting with `from` (the Modern dock theme looks in its
+        // modern_dock folder before ember_dock), so a theme replaces only the art it has. Empty `to` turns it off.
+        void Redirect(std::string from, std::string to);
+        // Image file bytes in memory (e.g. host::Item::Bitmap, a BMP), keyed by id.
         auto Memory(uint32_t key, const void* data, uint32_t size) -> IDirect3DTexture8*;
         auto LoadedFiles(void) const -> std::vector<std::pair<std::string, bool>>;
     };
@@ -111,7 +231,7 @@ namespace farplaneui
     };
 
     // Ground ring requested by the target module for the host to draw inside the 3D scene.
-    // Position is in game world space (Ashita X, Z = height, Y); yaw as IEntity reports it.
+    // Position is in game world space (Ashita X, Z = height, Y); yaw as host::Entity reports it.
     struct WorldRing
     {
         bool want{false};
@@ -133,6 +253,8 @@ namespace farplaneui
         float pulseAge{-1.0f}, pulseHz{1.2f}, pulseGrow{0.25f};
         uint32_t drawnFrame{0xFFFFFFFFu}; // host: last frame the ring was drawn in 3D (0xFFFFFFFF = never)
         bool hooked{false};               // host: SetRenderTarget hook installed
+        bool front{false};                // host: a scene copier is loaded, so the ring, quest pins and nameplates draw over the
+                                          // finished scene (depth-tested when the scene's depth buffer allows)
     };
 
     // Utsusemi shadows around the player, requested by the shadows module and drawn inside the 3D scene
@@ -140,15 +262,22 @@ namespace farplaneui
     struct WorldShadows
     {
         bool want{false};
-        int style{0};                 // 1 wisps, 2 diamond, 3 rune ring, 4 smoke, 5 pips (0 none)
+        int style{0};                 // 1 wisps, 2 diamond, 3 rune ring, 4 smoke, 5 pips, 6 kanji, 7 holtzman (0 none)
         float x{0}, y{0}, z{0};       // feet
-        float height{1.6f};           // yalms
+        float height{1.6f};           // yalms (race height x the per-race fit)
+        float width{1.0f};            // Holtzman radius multiplier (per-race fit)
         float time{0};                // seconds, drives spin / drift
         int count{0}, maxShown{4};    // lit shadows, slots drawn
         int lostIdx{-1};              // slot that was just lost (flash), -1 none
         float lostA{0};               // 1 -> 0 over the lost flash
         float inA{1};                 // 0 -> 1 as new shadows appear (recast)
+        float inT{99.0f};             // seconds since the count last rose (kanji ink-in)
         float outA{1}, outScale{1};   // whole effect fade / grow when the last shadow goes
+        // Baked art (ember_dock_wisps / kanji / marker): wisps 0 violet 1 ember 2 teal 3 white;
+        // kanji 0 ember 1 native 2 indigo 3 unified; holtzman tint 0 blue (shield) 1 amber 2 white.
+        // variantSet: kanji 0 shinobi 1 kage 2 count 3 bunshin; holtzman 0 slabs 1 diamond.
+        int variant{0};
+        int variantSet{0};
         Rgba color{0.81f, 0.45f, 0.24f, 1.0f};
         float size{1.0f}, opacity{1.0f};
         bool glow{true};
@@ -175,18 +304,157 @@ namespace farplaneui
         float x{0}, y{0}, z{0};   // feet, game world (up is -Y)
         float radius{0.9f};       // yalms
         float progress{0};        // 0..1, filled clockwise from the direction you face
-        float yaw{0};             // your facing, as IEntity reports it
+        float yaw{0};             // your facing, as host::Entity reports it
         float alpha{1}, grow{0};  // fade, and 0..1 expansion of the finish flash
         Rgba color{0.45f, 0.62f, 0.95f, 1.0f};
         bool flash{false};        // finished: full ring flashing out
     };
 
+    // Quest pins drawn in the 3D scene so a wall in front of the NPC hides them. The quest module
+    // fills this each Present; the scene pass draws it on the next world render. The tip is in the
+    // same space as WorldRing (Ashita X, height, Y; up is -Y). `height` is the pin in yalms.
+    struct QuestPin
+    {
+        float x{0}, y{0}, z{0};
+        float height{1.0f};
+        IDirect3DTexture8* tex{nullptr};
+    };
+    struct QuestPins
+    {
+        bool want{false};
+        std::vector<QuestPin> pins;
+    };
+
+    // Textured quads placed in the world (nameplates, platebillboard.hpp), drawn by the scene pass with the scene's
+    // depth test so walls and floors hide them. Filled each Present, drawn on the next world render, like QuestPins.
+    // Corners are world positions, top-left, top-right, bottom-right, bottom-left.
+    struct WorldSprite
+    {
+        float corner[4][3]{};
+        IDirect3DTexture8* tex{nullptr};
+        float u1{1}, v1{1};
+        DWORD color{0xFFFFFFFFu}; // ARGB
+    };
+    struct WorldSprites
+    {
+        bool want{false};
+        std::vector<WorldSprite> sprites;
+    };
+
+    // Ember Glow: monsters whose model gets an outline this frame (emberglow.hpp). The nameplate module fills it each
+    // Present; the draw hook (Direct3DDrawIndexedPrimitive) reads it on the next frame's model draws, finds which of
+    // these actors a mesh belongs to, and draws the outline around it. The renderer writes the stats back.
+    struct GlowEntry
+    {
+        uintptr_t actor{0};  // host::Entity::GetActorPointer
+        uint8_t ref{0};      // stencil value 1..255, unique per entry
+        uint8_t state{0};    // glow::State: 0 walk-by, 1 sub-target, 2 target
+        uint32_t rgb{0};     // 0xRRGGBB
+        float alpha{1.0f};   // user alpha x distance fade, 0..1
+    };
+    struct GlowSet
+    {
+        static constexpr int kMax = 10; // 8 walk-by + target + sub-target
+        bool on{false};
+        GlowEntry e[kMax]{};
+        int count{0};
+        uintptr_t minActor{0}, maxActor{0}; // quick reject in the stack scan
+        // Every nearby actor (you, party, pets, players, NPCs, monsters), sorted by pointer, with its glow-set entry or -1.
+        // The stack scan takes the first actor it meets: a draw of you that has your target's pointer further up the stack
+        // still finds you first, and is not outlined.
+        struct Known
+        {
+            uintptr_t actor;
+            int glow;
+            float x, y; // ground position (entity X, Y; the scene's x and z)
+        };
+        static constexpr int kKnownMax = 512;
+        Known known[kKnownMax]{};
+        int knownCount{0};
+        // The model-draw hook (modeldraw.hpp): 0 not tried yet, 1 in (exact owners), -1 not installed (hookWhy says why).
+        int hook{0};
+        char hookWhy[128]{};
+        int quality{1};    // 0 low, 1 medium, 2 high (glow::TapsFor)
+        bool bloom{true};
+        float width{1.5f}; // walk-by ring radius in px at 1080p; the other rings scale with it
+        // Written by the renderer (emberglow.cpp) for /fpui np glow status.
+        struct Stats
+        {
+            uint32_t depthFormat{0};  // D3DFORMAT of the depth surface of the last candidate draw (0 = none seen)
+            bool noStencil{false};    // that format has no stencil: outlines are off
+            uint32_t draws{0};        // last frame: indexed draws the outline looked at
+            uint32_t shaderDraws{0};  // last frame: of those, the ones with a declaration vertex shader
+            uint32_t candidates{0};   // last frame: model draws that passed the mesh test
+            uint32_t owned{0};        // last frame: of those, the ones whose owner was found (outlined)
+            uint32_t otherOwner{0};   // last frame: candidates that belonged to someone not outlined
+            uint32_t exact{0};        // last frame: candidates whose owner came from the model-draw hook
+            uint32_t spatial{0};      // last frame: candidates whose owner came from their vertices' position
+            uint32_t vbPool{0}, vbUsage{0}; // the last character vertex buffer looked at (why positions can't be read)
+            uint32_t extraDraws{0};   // last frame: draws added
+            uint32_t worldNotIdentity{0}; // last frame: declaration-shader draws rejected for a non-identity WORLD
+            uint32_t faults{0};
+        } stats;
+    };
+
+    // A spell or TP move another actor (monster, NPC, other player) is using, tracked from 0x028 action
+    // packets by the target cast module (mod_targetcast.cpp). Times are steady-clock seconds.
+    struct ActorCast
+    {
+        enum class Kind : uint8_t
+        {
+            Spell,
+            TpMove,
+        };
+        enum class State : uint8_t
+        {
+            Casting,
+            Interrupted,
+            Done,
+        };
+        Kind kind{Kind::Spell};
+        State state{State::Casting};
+        uint32_t id{0};       // spell id, or ability / monster ability id
+        uint32_t target{0};   // server id the action is aimed at (0 = unknown)
+        std::string name;
+        double start{0};      // when it started
+        double length{0};     // estimated cast time in seconds (spells: resource cast time; TP moves: fixed)
+        double endedAt{0};    // when it was interrupted / finished (0 while casting)
+        uint32_t serial{0};   // Context::castSerial of the packet that last changed this cast
+    };
+
+    struct Context;
+    // The game's own zone maps (the minimap module), for a window that shows a zone you may not be in.
+    class ZoneMaps
+    {
+    public:
+        struct Picture
+        {
+            IDirect3DTexture8* texture{nullptr}; // the caller's to Release
+            std::string why;                     // when there is none
+        };
+        virtual ~ZoneMaps(void) = default;
+        // A zone's pages in the game's order; none when it has no map.
+        virtual auto Pages(Context& ctx, uint32_t zone) -> std::vector<zonemap::Page> = 0;
+        virtual auto Load(Context& ctx, uint32_t file) -> Picture = 0;
+        // The floor of a place in the zone you're in, below 0 when the game can't say.
+        virtual auto FloorAt(float x, float y, float z) const -> int32_t = 0;
+    };
+
     struct Context
     {
+        ZoneMaps* zoneMaps{nullptr}; // set while the minimap module is loaded
         Camera camera{};
         WorldRing ring{};
         WorldShadows shadows{};
+        std::vector<WorldShadows> partyShadows; // party members' Copy Image (shadows module), drawn after yours
         WorldCast cast{};
+        QuestPins questPins{};
+        WorldSprites worldSprites{};
+        GlowSet glow{};
+        // The target that got a nameplate (mod_nameplates), and on which frame: the target module then leaves out its own
+        // name pill, resist chips and HP pill under the ring, which the plate already shows.
+        uint32_t plateTarget{0};
+        uint32_t plateTargetFrame{0};
         // Cast bar shown in the strip panel that holds resting / auto-attack (cast bar style "Bar" or "Both").
         struct StripCast
         {
@@ -196,26 +464,67 @@ namespace farplaneui
             Rgba color{1, 1, 1, 1};
         } castStrip{};
         bool ticksPanel{false}; // that strip panel is showing (set by the ticks module every frame)
+        // The 0x028 action packet being delivered, decoded once by the host (action.hpp). Set only while
+        // modules' IncomingPacket runs for an 0x028; null otherwise.
+        const action::Packet* action{nullptr};
+        // Casts by actor server id. The host updates this before modules see the packet.
+        std::unordered_map<uint32_t, ActorCast> actorCasts;
+        uint32_t castSerial{0};
+        std::string castNote;
         int settingsSection{0}; // section selected in the settings window (IModule::SettingsSections)
         bool settingsOpen{false};                // the settings window is showing
+        // A module sets these to open the settings window at its own page and section (the host clears it).
+        const class IModule* openSettingsFor{nullptr};
+        int openSettingsSection{0};
         bool commandMenuMoved{false};
         bool dialogsMoved{false};   // game menus over the chat are moved to the command menu frame
+        bool targetBarOn{false};    // the target bar is switched on (mod_targetbar -> mod_native)
+        uintptr_t targetBoxSlot{0}; // the game's slot for its target box (mod_native -> mod_cmdmenu, which moves it)
+        bool targetBoxShown{true};  // the box is wanted on the screen (targetbox.hpp)
+        bool fishBarOn{false};      // the fishing bar is on and works here (mod_fishbar sets it every frame, mod_native clears it)
+        bool menuHelpOn{false};     // the menu help panel is on (mod_menuhelp sets it every frame, mod_native clears it)
+        bool networkOn{false};      // the network readout is on and works here (mod_network sets it every frame, mod_native clears it)
         Rect targetBarRect{};       // where the target bar was drawn this frame (empty: not shown)
+        float compassTop{0};        // top of the compass / zone pill block this frame (screen px; 0 = not shown)
+        bool worldInfoToggle{false}; // the clock pill's World Info button was clicked (mod_compass -> mod_worldinfo)
+        bool resetLayout{false};     // Settings' Reset layout was confirmed (mod_mask -> the plugin, which owns every panel)
+        bool luAshitacastActive{false}; // LuAshitacast answered with a profile loaded (mod_luashitacast)
+        // Buff timers on party members (mod_pbuffs.cpp, rebuilt every frame), drawn by the Timers module as its third group.
+        struct PartyBuffRow
+        {
+            std::string member, spellName, tooltip;
+            uint16_t spell{0}, buff{0};
+            double left{0}, total{0};
+            double age{0}; // seconds since it landed, so the Timers panel can tell who missed a recast
+        };
+        std::vector<PartyBuffRow> partyBuffs;
+        // Every tracked party buff timer (mod_pbuffs.cpp, rebuilt every frame, whatever the Timers panel shows), for the
+        // party list's buff lane: the game gives other members' icons but not their time left.
+        struct PartyBuffTime
+        {
+            uint32_t memberId{0}; // server id
+            uint16_t buff{0};
+            double left{0}, total{0};
+        };
+        std::vector<PartyBuffTime> partyBuffTimes;
         // Render target tracking (worldring.cpp SetRenderTarget hook): the back buffer surface and
         // whether it is the current target. Lets the per-draw-call hooks avoid querying D3D.
         const void* backBuffer{nullptr};
         bool targetIsBackBuffer{true}, targetKnown{false};            // the command menu module is relocating the game's command menu
         const class IModule* settingsModule{nullptr}; // module selected in it
         std::string mapGrid;    // player's map grid square ("H-10"), set by the minimap; empty if unknown
-        IAshitaCore* core{nullptr};
+        host::Core* core{nullptr};
         IDirect3DDevice8* device{nullptr};
         const Palette* palette{&kThemes[kDefaultTheme]};
         TextureCache* textures{nullptr};
         Layout layout{};
         std::string resourceDir; // <Ashita>\resources\farplaneui\  (trailing backslash)
-        std::string alias;       // IConfigurationManager alias for the shared ini
+        std::string alias;       // host::Config alias for the shared ini
         IDirect3DTexture8* hfade{nullptr};
         IDirect3DTexture8* white{nullptr};
+        // The UI mask during module Render. Player status icons submit quads and timer labels here so they
+        // draw under the game's menus and macro bar. Null outside that pass. Points at farplaneui::Mask.
+        void* underUi{nullptr};
 
         // Provided by the host.
         void (*printFn)(void* host, const std::string& text){nullptr};
@@ -235,7 +544,7 @@ namespace farplaneui
         }
         auto Art(const char* name, UINT* w = nullptr, UINT* h = nullptr) const -> IDirect3DTexture8*
         {
-            return textures != nullptr ? textures->File(resourceDir + "artkit\\" + name + ".png", w, h) : nullptr;
+            return textures != nullptr ? textures->Under(resourceDir, "artkit\\", name, w, h) : nullptr;
         }
     };
 
@@ -244,7 +553,7 @@ namespace farplaneui
      *   Name()            short id, also the ini section and the /fpui <name> command prefix
      *   Initialize()      after the plugin loads (settings already loaded)
      *   Direct3DInit()    device available: create textures/fonts
-     *   Load()/Save()     read/write your [section] through IConfigurationManager
+     *   Load()/Save()     read/write your [section] through host::Config
      *   Frame()           once per frame before rendering (state updates)
      *   Render()          ImGui windows (inside Direct3DPresent)
      *   RenderSettings()  your part of the /fpui settings window (a tab)
@@ -261,13 +570,21 @@ namespace farplaneui
         virtual void Initialize(Context& ctx) { (void)ctx; }
         virtual void Release(void) {}
         virtual void Direct3DInit(Context& ctx) { (void)ctx; }
-        virtual void Load(IConfigurationManager* cfg, const char* alias) { (void)cfg; (void)alias; }
-        virtual void Save(IConfigurationManager* cfg, const char* alias) const { (void)cfg; (void)alias; }
+        virtual void Load(host::Config* cfg, const char* alias) { (void)cfg; (void)alias; }
+        virtual void Save(host::Config* cfg, const char* alias) const { (void)cfg; (void)alias; }
         virtual void Frame(Context& ctx) { (void)ctx; }
-        virtual void Render(Context& ctx, IGuiManager* gui) { (void)ctx; (void)gui; }
+        virtual void Render(Context& ctx, host::Gui* gui) { (void)ctx; (void)gui; }
+        // Reset layout: a panel that can dock goes back to how it ships (shown, docked or not, unlocked or not, its
+        // free-floating place forgotten). Panels that cannot dock keep everything.
+        virtual void ResetPlacement(void) {}
         // Settings window: sections listed in the second column (ctx.settingsSection = the selected one).
         virtual auto SettingsSections(void) const -> std::vector<const char*> { return {"General"}; }
-        virtual void RenderSettings(Context& ctx, IGuiManager* gui) { (void)ctx; (void)gui; }
+        // False keeps the module out of the settings window (internal / not yet user-facing modules).
+        virtual auto ShowInSettings(void) const -> bool { return true; }
+        // The panel's Enabled switch ([<name>] show), for the Panels page and the eye in /fpui edit (panelswitch.hpp). Null
+        // for a module that has none.
+        virtual auto ShownFlag(void) -> bool* { return nullptr; }
+        virtual void RenderSettings(Context& ctx, host::Gui* gui) { (void)ctx; (void)gui; }
         virtual auto Command(Context& ctx, const std::vector<std::string>& args) -> bool { (void)ctx; (void)args; return false; }
         virtual auto IncomingText(Context& ctx, int32_t mode, const char* message, bool injected) -> bool
         {
@@ -276,9 +593,25 @@ namespace farplaneui
         }
         // Also read lines another plugin / addon already blocked (read-only modules, e.g. the ready check).
         virtual auto ReadsBlockedText(void) const -> bool { return false; }
-        virtual void IncomingPacket(Context& ctx, uint16_t id, uint32_t size, const uint8_t* data)
+        // Incoming packets another plugin / addon blocked never reach the game, so modules don't see
+        // them either (the UI stays in step with the game). Return true to observe them anyway.
+        virtual auto ReadsBlockedPackets(void) const -> bool { return false; }
+        // Injected packets (added by an addon) are delivered by default, as the game processes them.
+        // Modules that count totals return true so a re-injected copy is not counted twice.
+        virtual auto SkipsInjectedPackets(void) const -> bool { return false; }
+        // A plugin event (IPluginManager::RaiseEvent) from another plugin or addon. Name and bytes are untrusted; data is
+        // only valid during the call and may be null.
+        virtual void PluginEvent(Context& ctx, const char* name, const void* data, uint32_t size)
         {
-            (void)ctx; (void)id; (void)size; (void)data;
+            (void)ctx;
+            (void)name;
+            (void)data;
+            (void)size;
+        }
+        virtual void IncomingPacket(Context& ctx, const packets::Packet& in)
+        {
+            (void)ctx;
+            (void)in;
         }
     };
 
@@ -292,26 +625,27 @@ namespace farplaneui
         auto ParseFloat(const std::string& s, float& out) -> bool;
         auto Join(const std::vector<std::string>& v, size_t from, const char* sep = " ") -> std::string;
         auto Tex(IDirect3DTexture8* t) -> ImTextureRef;
-        void Tooltip(IGuiManager* gui, const char* text);
-        void Section(IGuiManager* gui, const Palette& c, const char* label);
-        void AccentLine(IGuiManager* gui, const Context& ctx, const Rgba& color);
-        void Bar(IGuiManager* gui, const Palette& c, float frac, const Rgba& fill, float height, const char* overlay);
+        void Tooltip(host::Gui* gui, const char* text);
+        void Section(host::Gui* gui, const Palette& c, const char* label);
+        void AccentLine(host::Gui* gui, const Context& ctx, const Rgba& color);
+        void Bar(host::Gui* gui, const Palette& c, float frac, const Rgba& fill, float height, const char* overlay);
         // Image at an absolute screen position without disturbing the layout cursor.
-        void ImageAt(IGuiManager* gui, IDirect3DTexture8* tex, const ImVec2& pos, const ImVec2& size, const ImVec2& uv0, const ImVec2& uv1,
+        void ImageAt(host::Gui* gui, IDirect3DTexture8* tex, const ImVec2& pos, const ImVec2& size, const ImVec2& uv0, const ImVec2& uv1,
             const Rgba& tint, float alpha = 1.0f);
         // 9-slice frame over [pos, pos+size]; srcMargin in texture pixels, dstMargin on screen.
-        auto NineSlice(IGuiManager* gui, IDirect3DTexture8* tex, UINT tw, UINT th, const ImVec2& pos, const ImVec2& size, float srcMargin,
+        auto NineSlice(host::Gui* gui, IDirect3DTexture8* tex, UINT tw, UINT th, const ImVec2& pos, const ImVec2& size, float srcMargin,
             float dstMargin, const Rgba& tint, float alpha = 1.0f) -> bool;
         // Applies a docked rect (Always) or the user rect (FirstUseEver), plus lock flags.
-        auto DockWindow(IGuiManager* gui, bool docked, const Rect& dock, const Rect& user, bool locked) -> ImGuiWindowFlags;
+        // autoSize: the window has ImGuiWindowFlags_AlwaysAutoResize, so the user rect's size is not applied.
+        auto DockWindow(host::Gui* gui, bool docked, const Rect& dock, const Rect& user, bool locked, bool autoSize = false) -> ImGuiWindowFlags;
         // Reads a free window's rect back so it can be persisted. Returns true if it changed.
-        auto ReadBack(IGuiManager* gui, Rect& user) -> bool;
-        void SaveRect(IConfigurationManager* cfg, const char* alias, const char* section, const char* prefix, const Rect& r);
-        void LoadRect(IConfigurationManager* cfg, const char* alias, const char* section, const char* prefix, Rect& r);
-        void SetF(IConfigurationManager* cfg, const char* alias, const char* section, const char* key, float v);
-        void SetI(IConfigurationManager* cfg, const char* alias, const char* section, const char* key, int v);
-        void SetB(IConfigurationManager* cfg, const char* alias, const char* section, const char* key, bool v);
-        auto GetS(IConfigurationManager* cfg, const char* alias, const char* section, const char* key, const std::string& def) -> std::string;
+        auto ReadBack(host::Gui* gui, Rect& user, bool movable = true, bool resizable = true) -> bool;
+        void SaveRect(host::Config* cfg, const char* alias, const char* section, const char* prefix, const Rect& r);
+        void LoadRect(host::Config* cfg, const char* alias, const char* section, const char* prefix, Rect& r);
+        void SetF(host::Config* cfg, const char* alias, const char* section, const char* key, float v);
+        void SetI(host::Config* cfg, const char* alias, const char* section, const char* key, int v);
+        void SetB(host::Config* cfg, const char* alias, const char* section, const char* key, bool v);
+        auto GetS(host::Config* cfg, const char* alias, const char* section, const char* key, const std::string& def) -> std::string;
         auto ColorToHex(const Rgba& c) -> std::string;
         auto HexToColor(const std::string& s, Rgba& out) -> bool;
     } // namespace ui

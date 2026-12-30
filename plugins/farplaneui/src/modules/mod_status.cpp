@@ -6,10 +6,15 @@
  * Right-clicking a cancellable effect cancels it, the same request the statustimers addon sends
  * (packet 0x0F1 with the status id; the game's own "cancel" for an effect).
  * The game's own status icon cursor (keyboard F / controller, game menu "menu    buff", position 1..n at
- * menu object +0x4C) is mirrored here: its icon is framed, and confirm (the controller's Confirm button or
- * Enter) cancels it - the game's icons are hidden, and a hidden window doesn't take the game's confirm.
+ * menu object +0x4C) is mirrored here: confirm (the controller's Confirm button or Enter) cancels it.
+ * The game's icons are hidden, and a hidden window doesn't take the game's confirm.
+ *
+ * Icons and timers are submitted to the UI mask and drawn before the game's interface, so a delivery box,
+ * map, or macro bar covers them. The ImGui window is only the hover / right-click target, and only while
+ * no game window overlaps the grid and the macro palette is not held open.
  */
 #include "common.hpp"
+#include "../mask.hpp"
 #include "../pad.hpp"
 
 namespace farplaneui
@@ -17,6 +22,42 @@ namespace farplaneui
     namespace
     {
         // Native-style short time: whole hours, then whole minutes, then seconds.
+        // Enter only counts while the game window is in front, not when it is pressed in another program.
+        auto GameHasFocus(void) -> bool
+        {
+            DWORD pid = 0;
+            ::GetWindowThreadProcessId(::GetForegroundWindow(), &pid);
+            return pid == ::GetCurrentProcessId();
+        }
+        // Ctrl or Alt brings up the game's macro palette. That bar is not always a named menu, so the key
+        // is the signal that it is on screen. Tooltips and right-click yield until it closes.
+        auto MacroPaletteHeld(void) -> bool
+        {
+            if (!GameHasFocus())
+                return false;
+            return (::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 || (::GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+        }
+        auto Pack(const Rgba& c) -> uint32_t
+        {
+            const auto ch = [](float v) { return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+            return 0xFF000000u | (ch(c.r) << 16) | (ch(c.g) << 8) | ch(c.b);
+        }
+        // The nth icon the game shows (same filter as mod::PlayerBuffs, but expired timers are kept).
+        auto GameIconAt(Context& ctx, int n) -> uint16_t
+        {
+            auto* mm     = ctx.core->GetMemoryManager();
+            auto* player = mm != nullptr ? mm->GetPlayer() : nullptr;
+            const int16_t* icons = player != nullptr ? player->GetStatusIcons() : nullptr;
+            for (uint32_t i = 0; icons != nullptr && i < 32; ++i)
+            {
+                const int16_t sid = icons[i];
+                if (sid <= 0 || sid == 255)
+                    continue;
+                if (n-- == 0)
+                    return static_cast<uint16_t>(sid);
+            }
+            return 0;
+        }
         auto Short(double s) -> std::string
         {
             char b[16]{};
@@ -56,7 +97,7 @@ namespace farplaneui
         }
     } // namespace
 
-    void StatusModule::Render(Context& ctx, IGuiManager* gui)
+    void StatusModule::Render(Context& ctx, host::Gui* gui)
     {
         if (!show_)
             return;
@@ -68,20 +109,72 @@ namespace farplaneui
         const int perRow  = std::max(1, perRow_);
         const int count   = static_cast<int>(buffs.size());
         const int rows    = (count + perRow - 1) / perRow;
+        const float gridW = cellW * static_cast<float>(std::min(count, perRow));
+        const float gridH = cellH * static_cast<float>(rows);
+        // Draw with the mask, before the game's interface. ImGui runs after that, so a picture here would sit
+        // on top of the delivery box and the macro bar.
+        auto* mask = static_cast<Mask*>(ctx.underUi);
+        if (mask != nullptr)
+        {
+            mask->labelPx_ = std::max(mask->labelPx_, static_cast<int>(textSize + 0.5f));
+            for (int i = 0; i < count; ++i)
+            {
+                const auto& b = buffs[static_cast<size_t>(i)];
+                const float x = x_ + static_cast<float>(i % perRow) * cellW;
+                const float y = y_ + static_cast<float>(i / perRow) * cellH;
+                if (IDirect3DTexture8* tex = mod::StatusIcon(ctx, b.id); tex != nullptr)
+                    mask->overlay_.push_back(SpriteQuad{tex, x, y, size, size, 0.0f, 0.0f, 1.0f, 1.0f, Rgba{1, 1, 1, 1}});
+                if (b.seconds > 0)
+                {
+                    OverlayLabel lb{};
+                    lb.x = x;
+                    lb.y = y + size;
+                    lb.w = size;
+                    lb.argb = b.seconds < 60 ? Pack(art::gold_hi) : 0xFFF5F2E6u;
+                    ::sprintf_s(lb.text, "%s", Short(b.seconds).c_str());
+                    mask->labels_.push_back(lb);
+                }
+            }
+        }
+        // The game's status icon cursor: which of our icons it is on, and confirm = cancel it. This does not
+        // need the ImGui window; the game's own selector is the thing on screen.
+        if (mod::TopMenuName() == "menu    buff")
+        {
+            const uintptr_t obj = mod::TopMenuObject();
+            const int cursor = obj != 0 ? static_cast<int>(host::SafeRead<uint32_t>(obj + 0x4C, 0u)) - 1 : -1;
+            if (obj != 0 && cursor != lastCursor_) // /fpui status align: the game's window rect per cursor move, to a file
+                LogAlign(ctx, obj, cursor, count);
+            lastCursor_ = cursor;
+            const bool enter = GameHasFocus() && (::GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
+            const bool confirm = pad::Pressed(pad::Confirm) || (enter && !enterDown_);
+            enterDown_ = enter;
+            // The cursor counts the game's icons, which keep a buff whose timer just ran out until the
+            // server removes it; our list drops those. Use the game's list so the cursor buff is cancelled.
+            if (confirm && cursor >= 0)
+            {
+                const uint16_t id = GameIconAt(ctx, cursor);
+                if (id != 0 && CanCancel(ctx, id))
+                    Cancel(ctx, id);
+            }
+        }
+        else
+            enterDown_ = (::GetAsyncKeyState(VK_RETURN) & 0x8000) != 0, lastCursor_ = -2;
+        // No hit target over a menu or the macro palette, or the click lands on us instead of the game.
+        if (MacroPaletteHeld() || mod::GameUiCovers(x_, y_, gridW, gridH, ctx.layout.screenW, ctx.layout.screenH))
+            return;
         gui->SetNextWindowPos(ImVec2(x_, y_), ImGuiCond_Always);
-        gui->SetNextWindowSize(ImVec2(cellW * static_cast<float>(std::min(count, perRow)) + 4.0f, cellH * static_cast<float>(rows) + 4.0f), ImGuiCond_Always);
+        gui->SetNextWindowSize(ImVec2(gridW + 4.0f, gridH + 4.0f), ImGuiCond_Always);
         gui->SetNextWindowBgAlpha(0.0f);
-        const ImGuiWindowFlags f = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
-                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus |
-                                   ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove;
-        if (gui->Begin("##fpui_status", nullptr, f))
+        const ImGuiWindowFlags wf = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                                    ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove;
+        if (gui->Begin("##fpui_status", nullptr, wf))
         {
             // Unlocked: the whole grid is a drag handle (outlined so it's easy to find).
             if (!locked_)
             {
-                const ImVec2 area(cellW * static_cast<float>(std::min(count, perRow)), cellH * static_cast<float>(rows));
                 gui->SetCursorScreenPos(ImVec2(x_, y_));
-                gui->InvisibleButton("##drag", area);
+                gui->InvisibleButton("##drag", ImVec2(gridW, gridH));
                 if (gui->IsItemActive())
                 {
                     const ImVec2 d = gui->GetIO().MouseDelta;
@@ -89,45 +182,32 @@ namespace farplaneui
                     ctx.MarkDirty();
                 }
                 if (ctx.white != nullptr)
-                    ui::ImageAt(gui, ctx.white, ImVec2(x_ - 2, y_ - 2), ImVec2(area.x + 4, area.y + 4), ImVec2(0, 0), ImVec2(1, 1), art::gold_hi, 0.18f);
+                    ui::ImageAt(gui, ctx.white, ImVec2(x_ - 2, y_ - 2), ImVec2(gridW + 4, gridH + 4), ImVec2(0, 0), ImVec2(1, 1), art::gold_hi, 0.18f);
             }
             const ImVec2 mouse = gui->GetIO().MousePos;
-            // The game's status icon cursor: which of our icons it is on, and confirm = cancel it.
-            int cursor = -1;
-            if (mod::TopMenuName() == "menu    buff")
-            {
-                const uintptr_t obj = mod::TopMenuObject();
-                cursor = obj != 0 ? static_cast<int>(Ashita::Memory::SafeRead<uint32_t>(obj + 0x4C, 0u)) - 1 : -1;
-                if (obj != 0 && cursor != lastCursor_) // /fpui status align: the game's window rect per cursor move, to a file
-                    LogAlign(ctx, obj, cursor, count);
-                lastCursor_ = cursor;
-                const bool enter = (::GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
-                const bool confirm = pad::Pressed(pad::Confirm) || (enter && !enterDown_);
-                enterDown_ = enter;
-                if (confirm && cursor >= 0 && cursor < count && CanCancel(ctx, buffs[static_cast<size_t>(cursor)].id))
-                    Cancel(ctx, buffs[static_cast<size_t>(cursor)].id);
-            }
-            else
-                enterDown_ = (::GetAsyncKeyState(VK_RETURN) & 0x8000) != 0, lastCursor_ = -2;
-            gui->PushFont(nullptr, textSize);
+            if (mask == nullptr)
+                gui->PushFont(nullptr, textSize);
             for (int i = 0; i < count; ++i)
             {
                 const auto& b = buffs[static_cast<size_t>(i)];
                 const float x = x_ + static_cast<float>(i % perRow) * cellW;
                 const float y = y_ + static_cast<float>(i / perRow) * cellH;
-                if (IDirect3DTexture8* tex = mod::StatusIcon(ctx, b.id); tex != nullptr)
-                    ui::ImageAt(gui, tex, ImVec2(x, y), ImVec2(size, size), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
-                if (b.seconds > 0)
+                // Fallback only: the mask draws these underneath the game. Drawing them here puts them back on top.
+                if (mask == nullptr)
                 {
-                    const std::string t = Short(b.seconds);
-                    const float tw = gui->CalcTextSize(t.c_str()).x;
-                    // Under a minute: amber, so expiring effects stand out.
-                    const ImVec4 col = b.seconds < 60 ? ToVec4(art::gold_hi) : ImVec4(0.96f, 0.95f, 0.9f, 1.0f);
-                    const ImVec2 at(x + (size - tw) * 0.5f, y + size);
-                    gui->SetCursorScreenPos(ImVec2(at.x + 1, at.y + 1));
-                    gui->TextColored(ImVec4(0, 0, 0, 0.85f), "%s", t.c_str());
-                    gui->SetCursorScreenPos(at);
-                    gui->TextColored(col, "%s", t.c_str());
+                    if (IDirect3DTexture8* tex = mod::StatusIcon(ctx, b.id); tex != nullptr)
+                        ui::ImageAt(gui, tex, ImVec2(x, y), ImVec2(size, size), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
+                    if (b.seconds > 0)
+                    {
+                        const std::string t = Short(b.seconds);
+                        const float tw = gui->CalcTextSize(t.c_str()).x;
+                        const ImVec4 col = b.seconds < 60 ? ToVec4(art::gold_hi) : ImVec4(0.96f, 0.95f, 0.9f, 1.0f);
+                        const ImVec2 at(x + (size - tw) * 0.5f, y + size);
+                        gui->SetCursorScreenPos(ImVec2(at.x + 1, at.y + 1));
+                        gui->TextColored(ImVec4(0, 0, 0, 0.85f), "%s", t.c_str());
+                        gui->SetCursorScreenPos(at);
+                        gui->TextColored(col, "%s", t.c_str());
+                    }
                 }
                 if (mouse.x >= x && mouse.y >= y && mouse.x < x + size && mouse.y < y + size)
                 {
@@ -141,7 +221,8 @@ namespace farplaneui
                         Cancel(ctx, b.id);
                 }
             }
-            gui->PopFont();
+            if (mask == nullptr)
+                gui->PopFont();
         }
         gui->Dummy(ImVec2(0, 0)); // ImGui 1.92: an item must follow any SetCursorScreenPos before End
         gui->End();
@@ -151,22 +232,19 @@ namespace farplaneui
     // selector. int16 words of the menu object around its rect (+0x42 x1, +0x44 y1, +0x46 x2, +0x48 y2).
     void StatusModule::LogAlign(Context& ctx, uintptr_t obj, int cursor, int count) const
     {
-        if (alignLog_.empty())
+        if (!alignLog_.On())
             return;
-        FILE* f = nullptr;
-        if (::fopen_s(&f, alignLog_.c_str(), "ab") != 0 || f == nullptr)
-            return;
-        ::fprintf(f, "%llu  cursor %d of %d icons; ours at %.0f,%.0f size %.0f gap 3 perRow %d; screen %.0fx%.0f\r\n",
-            static_cast<unsigned long long>(::GetTickCount64()), cursor + 1, count, static_cast<double>(x_), static_cast<double>(y_),
-            static_cast<double>(iconSize_), perRow_, static_cast<double>(ctx.layout.screenW), static_cast<double>(ctx.layout.screenH));
-        ::fprintf(f, "    obj int16 +0x38..+0x5E:");
+        char b[256]{};
+        ::_snprintf_s(b, _TRUNCATE, "cursor %d of %d icons; ours at %.0f,%.0f size %.0f gap 3 perRow %d; screen %.0fx%.0f\r\n    obj int16 +0x38..+0x5E:", cursor + 1,
+            count, static_cast<double>(x_), static_cast<double>(y_), static_cast<double>(iconSize_), perRow_, static_cast<double>(ctx.layout.screenW),
+            static_cast<double>(ctx.layout.screenH));
+        std::string line = b;
         for (uintptr_t o = 0x38; o < 0x60; o += 2)
-            ::fprintf(f, " %d", static_cast<int>(Ashita::Memory::SafeRead<int16_t>(obj + o, static_cast<int16_t>(0))));
-        ::fprintf(f, "\r\n");
-        ::fclose(f);
+            line += " " + std::to_string(static_cast<int>(host::SafeRead<int16_t>(obj + o, static_cast<int16_t>(0))));
+        alignLog_.Write(::GetTickCount64(), line);
     }
 
-    void StatusModule::Load(IConfigurationManager* cfg, const char* alias)
+    void StatusModule::Load(host::Config* cfg, const char* alias)
     {
         constexpr const char* S = "status";
         show_     = cfg->GetBool(alias, S, "show", show_);
@@ -177,7 +255,7 @@ namespace farplaneui
         y_        = cfg->GetFloat(alias, S, "y", y_);
         locked_   = cfg->GetBool(alias, S, "locked", locked_);
     }
-    void StatusModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void StatusModule::Save(host::Config* cfg, const char* alias) const
     {
         constexpr const char* S = "status";
         ui::SetB(cfg, alias, S, "show", show_);
@@ -206,19 +284,9 @@ namespace farplaneui
         }
         if (sub == "align")
         {
-            if (alignLog_.empty())
-            {
-                const std::string dir = std::string(ctx.core->GetInstallPath()) + "\\logs";
-                ::CreateDirectoryA(dir.c_str(), nullptr);
-                alignLog_ = dir + "\\farplaneui_status.log";
-                ::DeleteFileA(alignLog_.c_str());
-                ctx.Print("Status: logging the game's status window to " + alignLog_ + " while its cursor moves. /fpui status align again to stop.");
-            }
-            else
-            {
-                ctx.Print("Status: align log off. Log: " + alignLog_);
-                alignLog_.clear();
-            }
+            ctx.Print(tracelog::Switch(alignLog_, ui::OnOff(args.size() > 1 ? args[1] : std::string(), alignLog_.On()),
+                tracelog::LogPath(ctx.core->GetInstallPath(), "farplaneui_status.log"), "Status align log",
+                "The game's status window while its cursor moves. /fpui status align again to stop."));
             return true;
         }
         if (sub == "lock" || sub == "unlock")
@@ -236,7 +304,7 @@ namespace farplaneui
         ctx.Print("/fpui status [show|hide] | pos <x> <y> | unlock (drag to move) | lock | reset");
         return true;
     }
-    void StatusModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void StatusModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         bool ch = g.Toggle("Enabled", "Your status effects in the top-left corner, with time left under each icon.", show_);

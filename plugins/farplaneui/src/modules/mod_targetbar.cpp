@@ -4,10 +4,15 @@
  * Row 1: name (claim colour), level range, distance.   Row 2: HP bar.
  * Row 3: mobdb data - aggro/link and detection icons, then damage-taken modifiers (weaknesses in
  * green, resistances in red) and status immunities. Data and icons are built in (resources\farplaneui\mobdb,
- * see mobdb.hpp). An "i" button opens the mob info window (drops with rates, steal, respawn).
+ * see mobdb.hpp). A book on the right end of the bar opens the mob info window (drops with rates,
+ * steal, respawn). The book stays grey when this target has no built-in monster data.
  */
 #include "common.hpp"
+#include "targetbar_magic.hpp"
 #include "../ember.hpp"
+#include "../targetpick.hpp"
+#include "../usability/usab_host.hpp"
+#include "targetbar_npc.hpp"
 
 #include <cmath>
 
@@ -34,7 +39,7 @@ namespace farplaneui
         constexpr Rgba kClaimedParty{0.95f, 0.42f, 0.36f, 1.0f};
         constexpr Rgba kClaimedOther{0.78f, 0.55f, 0.95f, 1.0f};
 
-        auto InstallDir(IAshitaCore* core) -> std::string
+        auto InstallDir(host::Core* core) -> std::string
         {
             std::string dir = core->GetInstallPath();
             while (!dir.empty() && (dir.back() == '\\' || dir.back() == '/'))
@@ -55,14 +60,18 @@ namespace farplaneui
                 Rgba color{};
                 float gap{0};      // space before
                 bool join{false};  // stays on the same line as the previous item
+                int face{0};       // 0 body 11, 1 name 13, 2 numbers 12, 3 resist chips 11
             };
-            IGuiManager* gui;
+            host::Gui* gui;
             Context& ctx;
             std::vector<Item> items;
             float pendingGap{0};
 
-            void Icon(const std::string& file, const char* tip) { items.push_back({file, {}, tip != nullptr ? tip : "", {}, Take(), false}); }
-            void Text(const char* text, const Rgba& color, bool join = false) { items.push_back({{}, text, {}, color, Take(), join}); }
+            void Icon(const std::string& file, const char* tip) { items.push_back({file, {}, tip != nullptr ? tip : "", {}, Take(), false, 0}); }
+            void Text(const char* text, const Rgba& color, bool join = false, int face = 0, const char* tip = nullptr)
+            {
+                items.push_back({{}, text, tip != nullptr ? tip : "", color, Take(), join, face});
+            }
             void Gap(float w) { pendingGap += w; }
             auto Take(void) -> float
             {
@@ -70,7 +79,13 @@ namespace farplaneui
                 pendingGap    = 0;
                 return g;
             }
-            auto Width(const Item& it) const -> float { return it.text.empty() ? kIcon + 2.0f : gui->CalcTextSize(it.text.c_str()).x + 6.0f; }
+            auto Width(const Item& it) const -> float
+            {
+                if (it.text.empty())
+                    return kIcon + 2.0f;
+                ember::style::ScopedFont font(gui, FaceOf(it.face), PxOf(it.face));
+                return gui->CalcTextSize(it.text.c_str()).x + 6.0f;
+            }
             auto Exists(const Item& it) const -> bool { return !it.text.empty() || ctx.textures->File(it.file) != nullptr; }
 
             // Lays out from `origin`; line 1 ends at `firstLimit`, later lines at `limit`. Draws when `draw`.
@@ -99,8 +114,9 @@ namespace farplaneui
                     float gap = x > origin.x ? items[i].gap : 0.0f;
                     if (x > origin.x && x + gap + w > (lines == 1 ? firstLimit : limit))
                     {
+                        // Extra lines grow up. The name line stays in the band above the track.
                         ++lines;
-                        x = origin.x, y += rowH, gap = 0;
+                        x = origin.x, y -= rowH, gap = 0;
                     }
                     x += gap;
                     for (size_t k = i; k < end; ++k)
@@ -127,13 +143,101 @@ namespace farplaneui
                         gui->SetTooltip("%s", it.tip.c_str());
                     return;
                 }
+                ember::style::ScopedFont font(gui, FaceOf(it.face), PxOf(it.face));
                 gui->SetCursorScreenPos(p);
                 gui->TextColored(ToVec4(it.color), "%s", it.text.c_str());
+                const ImVec2 m = gui->GetIO().MousePos, sz = gui->CalcTextSize(it.text.c_str());
+                if (!it.tip.empty() && m.x >= p.x && m.y >= p.y && m.x < p.x + sz.x && m.y < p.y + sz.y)
+                    gui->SetTooltip("%s", it.tip.c_str());
+            }
+            auto FaceOf(int face) const -> ember::style::EmberFont
+            {
+                if (face == 1)
+                    return ember::style::EmberFont::BodyBold;
+                if (face == 2)
+                    return ember::style::EmberFont::Number;
+                if (face == 3)
+                    return ember::style::EmberFont::NumberMedium;
+                return ember::style::EmberFont::Body;
+            }
+            auto PxOf(int face) const -> float
+            {
+                const float px = face == 1 ? ctx.layout.nameFontPx : face == 2 ? ctx.layout.numFontPx : ctx.layout.bodyFontPx;
+                return px > 1.0f ? px : 1.0f;
             }
         };
+
+        auto ScreenScale(const Context& ctx) -> float
+        {
+            return ctx.layout.screenH > 1.0f ? ctx.layout.screenH / 1080.0f : 1.0f;
+        }
+        auto Fl(float logical, float scale) -> float { return std::floor(logical * scale); }
+
+        // Cut a label so it fits. Drops a trailing UTF-8 continuation so a multibyte name is not split.
+        auto Ellipsize(host::Gui* gui, const char* s, float maxW) -> std::string
+        {
+            if (s == nullptr || s[0] == '\0')
+                return {};
+            std::string t = s;
+            if (maxW < 8.0f)
+                return "...";
+            if (gui->CalcTextSize(t.c_str()).x <= maxW)
+                return t;
+            while (!t.empty() && gui->CalcTextSize((t + "...").c_str()).x > maxW)
+            {
+                t.pop_back();
+                while (!t.empty() && (static_cast<unsigned char>(t.back()) & 0xC0u) == 0x80u)
+                    t.pop_back();
+            }
+            t += "...";
+            return t;
+        }
+
+        auto BookTex(Context& ctx, const char* stem, bool x2) -> IDirect3DTexture8*
+        {
+            if (x2)
+            {
+                const std::string hi = std::string(stem) + "@2x";
+                if (IDirect3DTexture8* tex = ctx.textures->Under(ctx.resourceDir, "mobdb\\btn\\", hi))
+                    return tex;
+            }
+            return ctx.textures->Under(ctx.resourceDir, "mobdb\\btn\\", stem);
+        }
+
+        // The track rect comes from PlaceTopPills. Do not measure 8 / 13 here.
+        void DrawHpTrack(Context& ctx, host::Gui* gui, const PillInner& in, float frac, const Rgba& fill)
+        {
+            if (in.track.w >= 1.0f && in.track.h >= 1.0f)
+                mod::DrawBar(ctx, gui, ImVec2(in.track.x, in.track.y), ImVec2(in.track.w, in.track.h), frac, fill, 1.0f, false);
+        }
     } // namespace
 
-    void TargetBarModule::Load(IConfigurationManager* cfg, const char* alias)
+    namespace
+    {
+        auto EntryOf(host::Target* tgt, host::Entity* ent, uint32_t i) -> targetpick::Entry
+        {
+            const uint32_t index = tgt->GetTargetIndex(i);
+            return {index, tgt->GetIsActive(i) != 0, index != 0 && index < targetpick::kEntities && ent->GetRawEntity(index) != nullptr};
+        }
+        // The name the game's own target window has for the target (it keeps one for a Mog House's door, which has no place in
+        // the entity list), else its entity's. Empty when the game has none: nothing is made up for it.
+        auto GameName(host::Target* tgt, uint32_t entry) -> std::string
+        {
+            constexpr size_t kWindowName = 49;
+            const char* shown = entry == 0 ? tgt->GetWindowName() : nullptr; // (entry 0 is the one the window is about)
+            std::string name  = shown != nullptr ? targetpick::CleanName(shown, kWindowName) : std::string();
+            if (!name.empty())
+                return name;
+            constexpr std::uintptr_t kName = 0x7C; // in the game's entity record
+            char raw[24]{};
+            const auto at = static_cast<std::uintptr_t>(tgt->GetEntityPointer(entry));
+            for (size_t i = 0; at != 0 && i < sizeof raw; ++i)
+                raw[i] = host::SafeRead<char>(at + kName + i, '\0');
+            return targetpick::CleanName(raw, sizeof raw);
+        }
+    } // namespace
+
+    void TargetBarModule::Load(host::Config* cfg, const char* alias)
     {
         mod::LoadDock(cfg, alias, "targetbar", show_, docked_, locked_, user_);
         docked_         = cfg->GetBool(alias, "targetbar", "strip", true); // baked into the strip above the band
@@ -142,7 +246,7 @@ namespace farplaneui
         th_             = std::clamp(cfg->GetInt32(alias, "targetbar", "th", th_), 0, 14);
         slim_           = cfg->GetBool(alias, "targetbar", "slim", slim_);
     }
-    void TargetBarModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void TargetBarModule::Save(host::Config* cfg, const char* alias) const
     {
         mod::SaveDock(cfg, alias, "targetbar", show_, docked_, locked_, user_);
         ui::SetB(cfg, alias, "targetbar", "strip", docked_);
@@ -161,9 +265,15 @@ namespace farplaneui
             ctx.Print("Target bar: position reset to top centre.");
             return true;
         }
-        if (sub == "info")
+        if (sub == "info" || sub == "infoopen" || sub == "infoclose")
         {
-            infoOpen_ = !infoOpen_;
+            // Same flag the book toggles. Opening it is not a settings change.
+            if (sub == "infoopen")
+                infoOpen_ = true;
+            else if (sub == "infoclose")
+                infoOpen_ = false;
+            else
+                infoOpen_ = !infoOpen_;
             return true;
         }
         if (sub == "th" && args.size() > 1)
@@ -175,12 +285,35 @@ namespace farplaneui
         if (sub == "slim")
         {
             const std::string v = args.size() > 1 ? ui::Lower(args[1]) : std::string();
-            slim_ = v == "on" ? true : v == "off" ? false : !slim_;
+            slim_ = ui::OnOff(v, slim_);
             ctx.MarkDirty();
             return true;
         }
         if (sub == "debug")
         {
+            auto* mm  = ctx.core->GetMemoryManager();
+            auto* tgt = mm != nullptr ? mm->GetTarget() : nullptr;
+            auto* ent = mm != nullptr ? mm->GetEntity() : nullptr;
+            for (uint32_t i = 0; tgt != nullptr && ent != nullptr && i < 2; ++i)
+            {
+                const auto e = EntryOf(tgt, ent, i);
+                char line[200]{};
+                ::sprintf_s(line, "Target %u: index %u, active %d, listed %d, entity %d, type %d, name %s; picking %d, zoning %d", i, e.index, e.active ? 1 : 0,
+                    e.listed ? 1 : 0, tgt->GetEntityPointer(i) != 0 ? 1 : 0, e.listed ? static_cast<int>(ent->GetType(e.index)) : -1,
+                    e.active ? GameName(tgt, i).c_str() : "-", tgt->GetIsSubTargetActive() != 0 ? 1 : 0, mod::Zoning(ctx) ? 1 : 0);
+                ctx.Print(line);
+            }
+            if (const char* shown = tgt != nullptr ? tgt->GetWindowName() : nullptr; shown != nullptr)
+            {
+                std::string bytes = "Target window's name, in hex:";
+                for (size_t i = 0; i < 24; ++i)
+                {
+                    char hex[4]{};
+                    ::sprintf_s(hex, " %02X", static_cast<unsigned>(static_cast<unsigned char>(shown[i])));
+                    bytes += hex;
+                }
+                ctx.Print(bytes);
+            }
             ctx.Print("Target bar mobdb: zone " + std::to_string(db_.Zone()) + ", " + (db_.Status().empty() ? std::string("not loaded") : db_.Status()));
             return true;
         }
@@ -189,7 +322,7 @@ namespace farplaneui
         ctx.Print("/fpui targetbar [show|hide|dock|undock|lock|unlock] | reset | debug");
         return true;
     }
-    void TargetBarModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void TargetBarModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
         mod::DockSettings(g, ctx, show_, docked_, locked_);
@@ -199,15 +332,17 @@ namespace farplaneui
         if (ch)
             ctx.MarkDirty();
         g.Info("Monster data", db_.Status().empty() ? "mobdb not loaded yet" : db_.Status().c_str());
-        ch = g.Slider("Treasure Hunter", "Your TH level, for the drop rates in the mob info window.", th_, 0, 14);
+        ch = g.Slider("Treasure Hunter", "Your TH level, for the drop rates in the monster info window.", th_, 0, 14);
         if (ch)
             ctx.MarkDirty();
         g.Info("Source", "Built in: resources\\farplaneui\\mobdb (from mobdb 2.x and PhoenixXI's server data; no addon needed)");
+        g.Info("Monster data", "The book on the right of the bar opens monster info. /fpui mobdb");
     }
 
-    void TargetBarModule::Render(Context& ctx, IGuiManager* gui)
+    void TargetBarModule::Render(Context& ctx, host::Gui* gui)
     {
         ctx.targetBarRect = Rect{};
+        ctx.targetBarOn   = show_;
         if (!show_)
             return;
         auto* mm    = ctx.core->GetMemoryManager();
@@ -216,14 +351,17 @@ namespace farplaneui
         auto* party = mm != nullptr ? mm->GetParty() : nullptr;
         if (ent == nullptr || tgt == nullptr || party == nullptr)
             return;
-        uint32_t idx = tgt->GetTargetIndex(tgt->GetIsSubTargetActive() != 0 ? 1u : 0u);
-        if (idx >= 2304 || (idx != 0 && ent->GetRawEntity(idx) == nullptr))
-            idx = 0;
+        const auto pick   = targetpick::Choose(tgt->GetIsSubTargetActive() != 0, EntryOf(tgt, ent, 0), EntryOf(tgt, ent, 1));
+        const bool zoning = mod::Zoning(ctx);
+        const uint32_t idx = zoning ? 0 : pick.index;
+        // Targeted, but not in the entity list (a Mog House's way out): only its name can be shown.
+        const bool unlisted    = !zoning && pick.unlisted;
         // Doors, counters, home points, guide stones...: just the name here (Target > Show on objects shows the full
         // bar); the game's own target cursor marks them and there is no ring.
         const bool object = idx != 0 && !mod::ShowObjects() && mod::IsObject(ent, idx);
+        const std::string name = unlisted || object ? GameName(tgt, pick.entry) : std::string();
         // Baked into the strip, the panel stays up with no target so the strip doesn't jump.
-        if (idx == 0 && !docked_)
+        if (idx == 0 && !unlisted && !docked_)
             return;
 
         if (user_.x < 0)
@@ -232,37 +370,120 @@ namespace farplaneui
         // (bottom edge and HP bar stay put). Line count from the last frame (it only changes with the target).
         if (idx == 0)
             lines_ = 1;
-        Rect dock         = ctx.layout.targetbar;
-        const float extra = static_cast<float>(lines_ - 1) * (std::max(gui->GetTextLineHeight(), kIcon) + kLineGap);
+        Rect dock = ctx.layout.targetbar;
+        // Extra resist lines sit above the name. The name stays in the band, so the window grows up.
+        const float rowH = std::max(kIcon, std::ceil(std::max(1.0f, ctx.layout.nameFontPx) * ember::style::TextScaleNow())) + kLineGap;
+        const float extra = static_cast<float>(std::max(lines_, 1) - 1) * rowH;
         dock.y -= extra, dock.h += extra;
-        auto p = mod::BeginPanel(ctx, gui, "##fpui_targetbar", nullptr, docked_, dock, user_, locked_, 0.82f, false);
+        auto p = mod::BeginPanel(ctx, gui, "##fpui_targetbar", nullptr, docked_, dock, user_, locked_, 0.82f, false, 0, true, true);
         if (p.open)
         {
             const ImVec2 wp = gui->GetWindowPos(), ws = gui->GetWindowSize();
             ctx.targetBarRect = Rect{wp.x, wp.y, ws.x, ws.y}; // the target debuff row sits on top of it
+            const PillInner in = DockPill(ctx.layout, ctx.layout.targetIn, docked_, Rect{wp.x, wp.y, ws.x, ws.y}, true);
             if (idx == 0)
             {
-                gui->TextDisabled("No target");
-                mod::StripBar(ctx, gui, 0.0f, art::amber);
+                InfoCaret(ctx, gui, InfoGate::Empty);
+                {
+                    ember::style::ScopedFont font(gui, ember::style::EmberFont::BodyBold, std::max(1.0f, ctx.layout.nameFontPx));
+                    const float top = TextTopInBand(in.band, gui->GetTextLineHeight());
+                    const Rgba dim{art::amber.r, art::amber.g, art::amber.b, 0.55f};
+                    ember::Text(gui, ImVec2(in.text.x, top), unlisted ? art::gold_hi : dim,
+                        Ellipsize(gui, unlisted ? name.c_str() : "No target", std::max(8.0f, in.text.w)).c_str());
+                }
+                DrawHpTrack(ctx, gui, in, 0.0f, art::amber);
             }
             else if (object)
             {
+                InfoCaret(ctx, gui, InfoGate::Blocked);
                 const char* nm = ent->GetName(idx);
-                gui->TextColored(ToVec4(art::gold_hi), "%s", nm != nullptr && nm[0] != '\0' ? nm : "Object");
-                mod::StripBar(ctx, gui, 0.0f, art::amber);
+                const float npcW = NpcDetails::Shared().ButtonWidth(ctx, gui, idx); // 0: no NPC details for it
+                {
+                    ember::style::ScopedFont font(gui, ember::style::EmberFont::BodyBold, std::max(1.0f, ctx.layout.nameFontPx));
+                    const float top = TextTopInBand(in.band, gui->GetTextLineHeight());
+                    ember::Text(gui, ImVec2(in.text.x, top), art::gold_hi, Ellipsize(gui, nm != nullptr && nm[0] != '\0' ? nm : name.c_str(), std::max(8.0f, in.text.w - npcW)).c_str());
+                    NpcDetails::Shared().Button(ctx, gui, idx, in.text.x + in.text.w, top, gui->GetTextLineHeight());
+                }
+                DrawHpTrack(ctx, gui, in, 0.0f, art::amber);
             }
             else
                 RenderTarget(ctx, gui, idx);
         }
-        mod::EndPanel(p, &user_, docked_, ctx);
+        mod::EndPanel(p, &user_, docked_, ctx, "targetbar");
         if (infoOpen_ && idx != 0 && !object)
             RenderInfo(ctx, gui);
+        NpcDetails::Shared().Window(ctx, gui, idx);
     }
 
-    // Mob info window (the "i" button on the target bar): everything the built-in monster data has on
-    // the current target - levels, aggro / detection, respawn, weaknesses, immunities, drops at your
-    // treasure hunter level and the steal list. Follows the target while it's open.
-    void TargetBarModule::RenderInfo(Context& ctx, IGuiManager* gui)
+    auto TargetBarModule::InfoCaret(Context& ctx, host::Gui* gui, InfoGate gate) -> float
+    {
+        const ImVec2 wp = gui->GetWindowPos();
+        const ImVec2 ws = gui->GetWindowSize();
+        const float scale = ScreenScale(ctx);
+        // The book is the cap PlaceTopPills put inside the pill, not the grown window.
+        const PillInner in = DockPill(ctx.layout, ctx.layout.targetIn, docked_, Rect{wp.x, wp.y, ws.x, ws.y}, true);
+        const float x0 = in.cap.x;
+        const float capW = std::max(1.0f, in.cap.w);
+        const float capH = std::max(1.0f, in.cap.h);
+        const float capY = in.cap.y;
+        const bool known = gate == InfoGate::Known;
+        const bool x2 = ember::usab::host::DrawScale("target", scale) >= 1.5f;
+
+        gui->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
+        gui->SetCursorScreenPos(ImVec2(x0, capY));
+        const bool hit = gui->InvisibleButton("##mobinfo", ImVec2(capW, capH));
+        const bool hover = gui->IsItemHovered();
+        const bool down = hover && gui->IsItemActive();
+        if (hover)
+        {
+            if (gate == InfoGate::Empty)
+                gui->SetTooltip("No target");
+            else if (!known)
+                gui->SetTooltip("No monster data for this target");
+            else
+                gui->SetTooltip("MobDB\nOpen bestiary  ·  /fpui mobdb");
+        }
+        if (hit && known)
+            infoOpen_ = !infoOpen_;
+
+        const auto& t = ember::T();
+        if (known && (hover || infoOpen_ || down))
+        {
+            const float washA = down ? 0.22f : infoOpen_ ? 0.16f : 0.08f;
+            const Rgba wash = down || infoOpen_ ? Rgba{t.amber.r, t.amber.g, t.amber.b, washA} : Rgba{t.ivory.r, t.ivory.g, t.ivory.b, washA};
+            ember::RoundRect(gui, ImVec2(x0, capY), ImVec2(capW, capH), wash, Rgba{0, 0, 0, 0}, Fl(10.0f, scale), 0.0f);
+        }
+        ui::ImageAt(gui, ctx.white, ImVec2(in.divider.x, in.divider.y), ImVec2(std::max(1.0f, in.divider.w), std::max(1.0f, in.divider.h)),
+            ImVec2(0, 0), ImVec2(1, 1), t.amber, known ? 0.9f : 0.35f);
+
+        const char* stem = "mobdb_disabled";
+        if (known)
+        {
+            if (down)
+                stem = "mobdb_pressed";
+            else if (infoOpen_)
+                stem = "mobdb_open";
+            else if (hover)
+                stem = "mobdb_hover";
+            else
+                stem = "mobdb_idle";
+        }
+        IDirect3DTexture8* tex = BookTex(ctx, stem, x2);
+        if (tex == nullptr && known)
+            tex = BookTex(ctx, "mobdb_idle", x2);
+        if (tex == nullptr)
+            tex = BookTex(ctx, "mobdb_disabled", x2);
+        if (tex != nullptr)
+            ui::ImageAt(gui, tex, ImVec2(in.icon.x, in.icon.y), ImVec2(in.icon.w, in.icon.h), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1}, known ? 1.0f : 0.85f);
+        gui->PopClipRect();
+        return in.rightNums.x + in.rightNums.w;
+    }
+
+    // Mob info window (the up caret on the target bar): everything the built-in monster data has on
+    // the current target - index and server id, whether it is a placeholder, levels, aggro /
+    // detection, respawn, weaknesses, immunities, drops at your treasure hunter level and the steal
+    // list. Follows the target while it's open.
+    void TargetBarModule::RenderInfo(Context& ctx, host::Gui* gui)
     {
         auto* mm  = ctx.core->GetMemoryManager();
         auto* ent = mm->GetEntity();
@@ -282,7 +503,7 @@ namespace farplaneui
         const std::string icons = ctx.resourceDir + "mobdb\\icons\\";
         auto* res = ctx.core->GetResourceManager();
         auto itemName = [&](int id) -> std::string {
-            IItem* it = res->GetItemById(static_cast<uint32_t>(id));
+            host::Item* it = res->GetItemById(static_cast<uint32_t>(id));
             return it != nullptr && it->Name[0] != nullptr && it->Name[0][0] != '\0' ? it->Name[0] : "Item #" + std::to_string(id);
         };
         auto clock = [](int s) -> std::string {
@@ -301,7 +522,7 @@ namespace farplaneui
         gui->PushStyleColor(ImGuiCol_WindowBg, ToVec4(t.glass));
         gui->PushStyleColor(ImGuiCol_Border, ToVec4(t.edge));
         gui->PushStyleColor(ImGuiCol_Text, ToVec4(t.ivory));
-        gui->PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f);
+        gui->PushStyleVar(ImGuiStyleVar_WindowRounding, ember::Corner(10.0f));
         gui->PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
         gui->PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14, 12));
         if (gui->Begin("##fpui_mobinfo", &infoOpen_, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize |
@@ -316,25 +537,56 @@ namespace farplaneui
                 ui::ImageAt(gui, ctx.white, p, ImVec2(gui->GetContentRegionAvail().x, 1), ImVec2(0, 0), ImVec2(1, 1), section, 0.18f);
                 gui->Dummy(ImVec2(0, 3));
             };
-            // Title: name, level, NM, close.
-            const std::string title = srv != nullptr ? srv->name : (info != nullptr ? info->name : std::string(name != nullptr ? name : ""));
+            // Title: name, level, NM, close. The name the game shows comes first: the data's can be a server template's
+            // ("Enchanted Bones blm") or a retail name the server re-used ("Locus Tomb Worm" for a Tomb Worm).
+            const std::string title = name != nullptr && name[0] != '\0' ? std::string(name)
+                                    : srv != nullptr                    ? srv->name
+                                    : info != nullptr                   ? info->name
+                                                                        : std::string();
             gui->TextColored(ToVec4(t.ivory), "%s", title.c_str());
-            if (info != nullptr && info->maxLevel > 0)
+            if (const std::string level = mod::MobLevelText(idx, info); !level.empty())
             {
                 gui->SameLine(0.0f, 10.0f);
-                if (info->minLevel == info->maxLevel)
-                    gui->TextColored(ToVec4(t.amber), "Lv.%d", info->maxLevel);
-                else
-                    gui->TextColored(ToVec4(t.amber), "Lv.%d-%d", info->minLevel, info->maxLevel);
+                gui->TextColored(ToVec4(t.amber), "%s", level.c_str());
             }
             if ((info != nullptr && info->notorious) || (srv != nullptr && srv->notorious))
             {
                 gui->SameLine(0.0f, 8.0f);
-                gui->TextColored(ToVec4(t.ember), "NM");
+                gui->TextColored(ToVec4(t.emberText), "NM");
             }
             gui->SameLine(std::max(gui->GetCursorPosX() + 8.0f, gui->GetWindowWidth() - 14.0f - 22.0f));
             if (gui->SmallButton("x##mobinfo"))
                 infoOpen_ = false;
+
+            // Identity, same sources as mobdb's details:DrawInfo and placeholders:Lookup.
+            // Index is the target index. Id is the server id. A mob is a placeholder when that id is
+            // on the PH list and its strongest link is Placeholder or Lottery (a lottery lock or an
+            // inactive entry never pops, so those stay No).
+            gui->TextColored(ToVec4(label), "Index");
+            gui->SameLine(0.0f, 8.0f);
+            gui->TextColored(ToVec4(t.ivory), "%u[0x%X]", idx, idx);
+            gui->TextColored(ToVec4(label), "Id");
+            gui->SameLine(0.0f, 8.0f);
+            gui->TextColored(ToVec4(t.ivory), "%u[0x%08X]", sid, sid);
+            std::string phKind = "Inactive";
+            if (asPh != nullptr)
+            {
+                const auto rank = [](const std::string& ty) {
+                    return ty == "Placeholder" ? 4 : ty == "Lottery" ? 3 : ty == "Lottery lock" ? 2 : ty == "Inactive" ? 1 : 0;
+                };
+                for (const auto& l : asPh->links)
+                    if (rank(l.type) > rank(phKind))
+                        phKind = l.type;
+            }
+            const bool isPlaceholder = phKind == "Placeholder" || phKind == "Lottery";
+            gui->TextColored(ToVec4(label), "Placeholder");
+            gui->SameLine(0.0f, 8.0f);
+            if (!isPlaceholder)
+                gui->TextColored(ToVec4(faint), "No");
+            else if (phKind == "Lottery")
+                gui->TextColored(ToVec4(ember::Hex(0xf2c45aff)), "Yes, lottery");
+            else
+                gui->TextColored(ToVec4(t.ok), "Yes");
 
             // Behaviour.
             if (info != nullptr)
@@ -385,7 +637,7 @@ namespace farplaneui
             // NM placeholder / lottery data.
             if (asPh != nullptr || asNm != nullptr)
             {
-                const Rgba kPh = t.ok, kLottery = ember::Hex(0xf2c45aff), kLock = t.dim, kNm = t.ember;
+                const Rgba kPh = t.ok, kLottery = ember::Hex(0xf2c45aff), kLock = t.dim, kNm = t.emberText;
                 auto typeCol = [&](const std::string& ty) {
                     return ty == "Placeholder" ? kPh : ty == "Lottery" ? kLottery : ty == "Notorious" ? kNm : kLock;
                 };
@@ -559,7 +811,7 @@ namespace farplaneui
 
     // Row 1: name, level, NM | aggro/detection icons | weaknesses, resistances, immunities ... HP%  distance.
     // Row 2: HP bar.
-    void TargetBarModule::RenderTarget(Context& ctx, IGuiManager* gui, uint32_t idx)
+    void TargetBarModule::RenderTarget(Context& ctx, host::Gui* gui, uint32_t idx)
     {
         auto* mm    = ctx.core->GetMemoryManager();
         auto* ent   = mm->GetEntity();
@@ -584,22 +836,55 @@ namespace farplaneui
                         nameColor = kClaimedParty;
             }
         }
-        const float width = gui->GetContentRegionAvail().x;
-        const ImVec2 row  = gui->GetCursorScreenPos();
-        const float lineH = gui->GetTextLineHeight();
-        Flow r{gui, ctx, {}, 0.0f};
-        r.Text(name != nullptr ? name : "", nameColor);
-        if (info != nullptr && info->maxLevel > 0)
+        const ImVec2 wp = gui->GetWindowPos(), ws = gui->GetWindowSize();
+        const PillInner in = DockPill(ctx.layout, ctx.layout.targetIn, docked_, Rect{wp.x, wp.y, ws.x, ws.y}, true);
+        const float scale = ScreenScale(ctx);
+        const bool known = monster && (db_.Find(idx, name) != nullptr || db_.Server(ent->GetServerId(idx), name) != nullptr ||
+                                          db_.Placeholder(ent->GetServerId(idx)) != nullptr || db_.Notorious(ent->GetServerId(idx)) != nullptr);
+        const float textStop = InfoCaret(ctx, gui, known ? InfoGate::Known : InfoGate::Blocked);
+        float lineH = std::max(1.0f, ctx.layout.nameFontPx);
+        float textTop = in.band.y;
         {
-            char lv[24]{};
-            if (info->minLevel == info->maxLevel)
-                ::sprintf_s(lv, "Lv.%d", info->maxLevel);
-            else
-                ::sprintf_s(lv, "Lv.%d-%d", info->minLevel, info->maxLevel);
-            r.Text(lv, art::amber);
+            ember::style::ScopedFont font(gui, ember::style::EmberFont::BodyBold, lineH);
+            lineH = gui->GetTextLineHeight();
+            textTop = TextTopInBand(in.band, lineH);
         }
+        const int pct = static_cast<int>(ent->GetHPPercent(idx));
+        char right[48]{};
+        ::sprintf_s(right, "%d%%   %.1f'", pct, static_cast<double>(std::sqrt(std::max(0.0f, ent->GetDistance(idx)))));
+        float rightW = 0.0f;
+        {
+            ember::style::ScopedFont font(gui, ember::style::EmberFont::Number, std::max(1.0f, ctx.layout.numFontPx));
+            rightW = gui->CalcTextSize(right).x;
+            // Same top as the name. Right edge is the cap minus the number pad.
+            ember::Text(gui, ImVec2(textStop - rightW, textTop), art::gold_hi, right);
+        }
+        const float firstEdge = textStop - rightW - Fl(8.0f, scale);
+
+        const std::string levelText = mod::MobLevelText(idx, info);
+        const char* lv              = levelText.c_str();
+        float reserved = 0.0f;
+        {
+            ember::style::ScopedFont font(gui, ember::style::EmberFont::Body, std::max(1.0f, ctx.layout.bodyFontPx));
+            if (lv[0] != '\0')
+                reserved += gui->CalcTextSize(lv).x + 6.0f;
+            if (info != nullptr && info->notorious)
+                reserved += gui->CalcTextSize("NM").x + 6.0f;
+        }
+        const float npcW = monster ? 0.0f : NpcDetails::Shared().ButtonWidth(ctx, gui, idx); // 0: no NPC details for it
+        reserved += npcW > 0.0f ? npcW + 6.0f : 0.0f;
+        std::string shownName;
+        {
+            ember::style::ScopedFont font(gui, ember::style::EmberFont::BodyBold, std::max(1.0f, ctx.layout.nameFontPx));
+            shownName = Ellipsize(gui, name != nullptr ? name : "", std::max(8.0f, firstEdge - in.text.x - reserved - 6.0f));
+        }
+
+        Flow r{gui, ctx, {}, 0.0f};
+        r.Text(shownName.c_str(), nameColor, false, 1);
+        if (lv[0] != '\0')
+            r.Text(lv, art::amber, false, 0);
         if (info != nullptr && info->notorious)
-            r.Text("NM", art::ember);
+            r.Text("NM", art::ember, false, 0);
         if (info != nullptr)
         {
             r.Gap(4.0f);
@@ -631,7 +916,7 @@ namespace farplaneui
                 ::sprintf_s(tip, "%s: takes %d%% damage", MobInfo::kModNames[i], static_cast<int>(std::lround(m * 100.0f)));
                 ::sprintf_s(label, "%+d%%", static_cast<int>(std::lround((m - 1.0f) * 100.0f)));
                 r.Icon(icons + MobInfo::kModNames[i] + ".png", tip);
-                r.Text(label, m > 1.0f ? kWeak : kResist, true); // icon and value stay together
+                r.Text(label, m > 1.0f ? kWeak : kResist, true, 3); // icon and value stay together
             }
             if (showImmunities_ && info->immunities != 0)
             {
@@ -645,37 +930,17 @@ namespace farplaneui
                     }
             }
         }
-        // Right end: HP % and distance.
-        const int pct = static_cast<int>(ent->GetHPPercent(idx));
-        char right[48]{};
-        ::sprintf_s(right, "%d%%   %.1f'", pct, static_cast<double>(std::sqrt(std::max(0.0f, ent->GetDistance(idx)))));
-        float rw = gui->CalcTextSize(right).x;
-        gui->SetCursorScreenPos(ImVec2(row.x + width - rw, row.y));
-        gui->TextColored(ToVec4(art::gold_hi), "%s", right);
-        // "i": mob info window, shown when the built-in data knows this monster.
-        if (monster && (db_.Find(idx, name) != nullptr || db_.Server(ent->GetServerId(idx), name) != nullptr || db_.Placeholder(ent->GetServerId(idx)) != nullptr ||
-                           db_.Notorious(ent->GetServerId(idx)) != nullptr))
+        if (monster && !slim_)
         {
-            const float bs = lineH + 2.0f;
-            const ImVec2 bp(row.x + width - rw - bs - 8.0f, row.y - 1.0f);
-            gui->SetCursorScreenPos(bp);
-            const bool hit = gui->InvisibleButton("##mobinfo", ImVec2(bs, bs));
-            const auto& et = ember::T();
-            ember::RoundRect(gui, bp, ImVec2(bs, bs), infoOpen_ ? et.ember : (gui->IsItemHovered() ? Rgba{et.ember.r, et.ember.g, et.ember.b, 0.4f} : et.track), et.amber,
-                bs * 0.5f, 1.0f);
-            ember::TextCenter(gui, bp.x + bs * 0.5f, bp.y + (bs - lineH) * 0.5f, infoOpen_ ? et.ivory : et.amber, "i");
-            if (gui->IsItemHovered())
-                gui->SetTooltip("Monster info: drops, steal, respawn (/fpui targetbar info)");
-            if (hit)
-                infoOpen_ = !infoOpen_;
-            rw += bs + 8.0f;
+            r.Gap(8.0f);
+            const auto magic = targetbar::MagicLandBadges(ctx, idx, name); // [0] is the "Magic" label; [1] stays beside it
+            for (size_t i = 0; i < magic.size(); ++i)
+                r.Text(magic[i].text.c_str(), magic[i].label ? art::amber : magic[i].better ? kWeak : kResist, i == 1, magic[i].label ? 0 : 3, magic[i].tip.c_str());
         }
-        // Line 1 stops short of the HP% / distance; wrapped lines use the full width.
-        lines_ = r.Layout(row, row.x + width - rw - 10.0f, row.x + width, lineH, true);
-        const float rowsH = static_cast<float>(lines_ - 1) * (std::max(lineH, kIcon) + kLineGap);
-        gui->SetCursorScreenPos(ImVec2(row.x, row.y + rowsH + lineH + 4.0f));
-
+        // Line 1 stops short of the HP% / distance. Later lines stop at the book, not under it.
+        lines_ = r.Layout(ImVec2(in.text.x, textTop), firstEdge, textStop, lineH, true);
+        NpcDetails::Shared().Button(ctx, gui, idx, firstEdge, textTop, lineH);
         const float hp = static_cast<float>(pct) / 100.0f;
-        mod::StripBar(ctx, gui, hp, hp > 0.5f ? Rgba{0.55f, 0.82f, 0.62f, 1.0f} : hp > 0.25f ? art::amber : ctx.palette->danger);
+        DrawHpTrack(ctx, gui, in, hp, hp > 0.5f ? Rgba{0.55f, 0.82f, 0.62f, 1.0f} : hp > 0.25f ? art::amber : ctx.palette->danger);
     }
 } // namespace farplaneui

@@ -1,19 +1,27 @@
 /**
  * Farplane UI - timers, drawn like the tTimers "classic" renderer with the Farplane IX skin
- * (tTimers: MIT, Thorny; party fork and Farplane IX skin: Spongeh). Two groups, each its own stack:
+ * (tTimers: MIT, Thorny; party fork and Farplane IX skin: Spongeh). Four groups, each its own stack:
  *
- *   Recast    your job abilities (IRecast slots 0..31; slot 0 = one-hour) and spells, in 1/60 s.
+ *   Recast    your job abilities (host::Recast slots 0..31; slot 0 = one-hour) and spells, in 1/60 s.
  *             Ready / Quick Draw / Stratagems show charges, from the recast table's per-slot modifier.
  *   Party     party members' job abilities: each use (action categories 6, 14, 15) carries the recast
  *             the server applied, merits and gear included; when it doesn't (Blood Pacts) the base
  *             recast comes from data/party_recasts.hpp. Charge abilities stack uses.
+ *   Buffs     party members' songs and enhancing magic (tracked by mod_pbuffs).
+ *   Respawns  placeholders (and NMs with their own respawn) that died near you, by anyone: packet 0x029
+ *             battle message 6 or 20 (as in mod_loot.cpp), target id u32 +0x08, target index u16 +0x16,
+ *             message u16 +0x18. Respawn min / max are the mobdb data's, in seconds (tools/gen_mobdb.cpp).
  *
- * Rows: outline + tinted bar (green -> amber -> red by time left), icon, name, time on the right.
+ * Rows: the dock theme's bar tinted green -> amber -> red by time left, icon, name, time on the right.
  * Bottom-justified groups grow upward from their anchor. A finished timer flashes its full bar for a
  * few seconds, then leaves. Sorted soonest first ("Nominal").
  */
 #include "common.hpp"
+#include "gamecode.hpp"
 #include "../data/party_recasts.hpp"
+#include "../phtimers.hpp"
+#include "../timergroup.hpp"
+#include "../usability/usab_host.hpp"
 
 #include <chrono>
 
@@ -21,6 +29,11 @@ namespace farplaneui
 {
     namespace
     {
+        // 0x029 battle message: "defeats" and "falls to the ground", the two messages a defeat arrives as.
+        constexpr uint32_t kMsgDefeats = 6, kMsgFallsToTheGround = 20;
+        // Settings / drag-handle index of each group.
+        constexpr int kGroupRecast = 0, kGroupParty = 1, kGroupBuffs = 2, kGroupRespawns = 3;
+
         auto Now(void) -> double
         {
             using namespace std::chrono;
@@ -52,18 +65,6 @@ namespace farplaneui
             return b;
         }
         // Least-significant-bit-first bit field from an action packet.
-        auto Bits(const uint8_t* d, uint32_t size, uint32_t pos, uint32_t count) -> uint32_t
-        {
-            uint32_t v = 0;
-            for (uint32_t i = 0; i < count; ++i)
-            {
-                const uint32_t b = pos + i;
-                if (b / 8 >= size)
-                    break;
-                v |= static_cast<uint32_t>((d[b / 8] >> (b % 8)) & 1u) << i;
-            }
-            return v;
-        }
         auto BaseRecast(uint32_t ability) -> const data::PartyRecast*
         {
             for (const auto& r : data::kPartyRecasts)
@@ -124,12 +125,12 @@ namespace farplaneui
             return it->second;
         auto* res = ctx.core->GetResourceManager();
         std::string name;
-        if (IAbility* a = res->GetAbilityByTimerId(timerId); a != nullptr && a->Name[0] != nullptr && a->Name[0][0] != '\0')
+        if (host::Ability* a = res->GetAbilityByTimerId(timerId); a != nullptr && a->Name[0] != nullptr && a->Name[0][0] != '\0')
             name = a->Name[0];
         else
         {
             for (uint32_t id = 0x200; id < 0x700 && name.empty(); ++id)
-                if (IAbility* b = res->GetAbilityById(id); b != nullptr && b->RecastTimerId == timerId && b->Name[0] != nullptr)
+                if (host::Ability* b = res->GetAbilityById(id); b != nullptr && b->RecastTimerId == timerId && b->Name[0] != nullptr)
                     name = b->Name[0];
         }
         if (name.empty())
@@ -158,15 +159,10 @@ namespace farplaneui
         if (!recastSigTried_)
         {
             recastSigTried_ = true;
-            if (const HMODULE m = ::GetModuleHandleA("FFXiMain.dll"); m != nullptr)
-            {
-                const auto base = reinterpret_cast<uintptr_t>(m);
-                const auto* nt  = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(m)->e_lfanew);
-                const uintptr_t p = Ashita::Memory::FindPattern(base, nt->OptionalHeader.SizeOfImage, "894124E9????????8B46??6A006A00508BCEE8", 0x19, 0);
-                recastBase_ = p != 0 ? Ashita::Memory::SafeRead<uint32_t>(p, 0u) : 0u;
-            }
+            const uintptr_t p = gamecode::Find("894124E9????????8B46??6A006A00508BCEE8");
+            recastBase_       = p != 0 ? host::SafeRead<uint32_t>(p + 0x19, 0u) : 0u;
         }
-        return recastBase_ != 0 ? Ashita::Memory::SafeRead<int16_t>(recastBase_ + slot * 8 + 4, static_cast<int16_t>(0)) : 0;
+        return recastBase_ != 0 ? host::SafeRead<int16_t>(recastBase_ + slot * 8 + 4, static_cast<int16_t>(0)) : 0;
     }
 
     void RecastModule::Direct3DInit(Context& ctx)
@@ -175,21 +171,30 @@ namespace farplaneui
         const std::string path = ctx.resourceDir + "fonts\\Play-Regular.ttf";
         if (::GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES)
             return;
-        if (auto* gui = ctx.core->GetGuiManager(); gui != nullptr)
+        if (auto* gui = host::GuiOf(ctx.core); gui != nullptr)
             font_ = gui->AddFontFromFileTTF(path.c_str(), 16.0f, nullptr);
+    }
+
+    void RecastModule::IncomingPacket(Context& ctx, const packets::Packet& in)
+    {
+        if (ctx.action != nullptr)
+            OnPartyAbility(ctx);
+        else if (const auto* m = in.As<packets::BattleMessage>(); m != nullptr)
+            OnDefeat(ctx, *m);
     }
 
     // Party job abilities: action packet, actor at bit 40, category at 82, ability id (17 bits) at 86,
     // recast in seconds (32 bits) at 118.
-    void RecastModule::IncomingPacket(Context& ctx, uint16_t id, uint32_t size, const uint8_t* data)
+    void RecastModule::OnPartyAbility(Context& ctx)
     {
-        if (id != 0x028 || data == nullptr || !party_)
+        if (!party_ || ctx.action == nullptr)
             return;
-        const uint32_t category = Bits(data, size, 82, 4);
+        const action::Packet& p  = *ctx.action;
+        const uint32_t category = p.category;
         if (category != 6 && category != 14 && category != 15)
             return;
         auto* party = ctx.core->GetMemoryManager()->GetParty();
-        const uint32_t actor = Bits(data, size, 40, 32);
+        const uint32_t actor = p.actor;
         const char* member   = nullptr;
         uint32_t job         = 0;
         for (uint32_t slot = 0; slot < (partyAlliance_ ? 18u : 6u) && member == nullptr; ++slot)
@@ -197,12 +202,12 @@ namespace farplaneui
                 member = party->GetMemberName(slot), job = party->GetMemberMainJob(slot);
         if (member == nullptr)
             return;
-        uint32_t ability = Bits(data, size, 86, 17);
+        uint32_t ability = p.paramWide;
         if (ability >= 0x200 && ability < 0x400)
             ability -= 0x200;
         const auto* base        = BaseRecast(ability);
         const uint32_t recastId = base != nullptr ? base->recastId : 0x10000u + ability;
-        double duration         = static_cast<double>(Bits(data, size, 118, 32));
+        double duration         = static_cast<double>(p.recast);
         const bool fromPacket   = duration > 0;
         if (!fromPacket && base != nullptr)
             duration = base->seconds;
@@ -214,7 +219,7 @@ namespace farplaneui
         double expires     = now + duration;
         if (IsCharge(recastId) && t.expires > now)
             expires = t.expires + duration; // charges stack on the time still remaining
-        IAbility* a            = ctx.core->GetResourceManager()->GetAbilityById(ability + 0x200);
+        host::Ability* a            = ctx.core->GetResourceManager()->GetAbilityById(ability + 0x200);
         const std::string name = a != nullptr && a->Name[0] != nullptr && a->Name[0][0] != '\0' ? a->Name[0] : "Ability " + std::to_string(ability);
         t.member   = member;
         t.ability  = name;
@@ -226,13 +231,47 @@ namespace farplaneui
         t.total    = expires - now;
     }
 
+    // Any defeat seen, not only the party's: a placeholder someone else kills still restarts its respawn.
+    // Only placeholders (and NMs with a respawn of their own) whose name in memory matches the server data start a timer.
+    void RecastModule::OnDefeat(Context& ctx, const packets::BattleMessage& m)
+    {
+        if (!respawns_)
+            return;
+        if (m.message != kMsgDefeats && m.message != kMsgFallsToTheGround)
+            return;
+        auto* mm     = ctx.core->GetMemoryManager();
+        auto* party  = mm != nullptr ? mm->GetParty() : nullptr;
+        auto* entity = mm != nullptr ? mm->GetEntity() : nullptr;
+        if (party == nullptr || entity == nullptr)
+            return;
+        const uint32_t target = m.target, index = m.targetIndex;
+        if (entity->GetRawEntity(index) == nullptr || entity->GetServerId(index) != target)
+            return; // not in the entity list: no name to check the server data against
+        const char* name = entity->GetName(index);
+        if (name == nullptr || name[0] == '\0')
+            return;
+        const uint32_t zone = party->GetMemberZone(0);
+        MobDb& db           = MobDb::Shared();
+        db.Load(ctx.resourceDir + "mobdb\\", zone);
+        const MobServer* srv = db.Server(target, name);
+        if (srv == nullptr)
+            return;
+        std::vector<std::string> nms;
+        if (const NmRecord* ph = db.Placeholder(target))
+            nms = phtimers::PoppableNms(*ph);
+        if (nms.empty() && !srv->notorious && db.Notorious(target) == nullptr)
+            return; // an ordinary mob
+        respawnTimers_.OnDefeat(zone, target, name, nms, srv->respawnMin, srv->respawnMax, Now());
+    }
+
     void RecastModule::Frame(Context& ctx)
     {
+        const double now = Now();
+        respawnTimers_.Expire(now);
         auto* mm = ctx.core->GetMemoryManager();
         auto* rc = mm != nullptr ? mm->GetRecast() : nullptr;
         if (rc == nullptr)
             return;
-        const double now = Now();
         for (auto& [key, t] : timers_)
             t.seen = false;
         auto update = [&](uint32_t key, std::string name, double secs, uint32_t icon, bool spell, double total, std::string tooltip) {
@@ -296,7 +335,7 @@ namespace farplaneui
             for (const uint32_t x : activeSpells_)
                 if (const uint32_t timer = rc->GetSpellTimer(x); timer > 0)
                 {
-                    ISpell* s = ctx.core->GetResourceManager()->GetSpellById(x);
+                    host::Spell* s = ctx.core->GetResourceManager()->GetSpellById(x);
                     update(x, s != nullptr && s->Name[0] != nullptr && s->Name[0][0] != '\0' ? s->Name[0] : "Unknown Spell [" + std::to_string(x) + "]",
                         timer / 60.0, x, true, 0, std::string());
                 }
@@ -322,8 +361,28 @@ namespace farplaneui
             it = (it->second.expires - now < -keep) ? partyTimers_.erase(it) : std::next(it);
     }
 
-    void RecastModule::Render(Context& ctx, IGuiManager* gui)
+    // Each group's box in the layout editor (/fpui edit), labelled like the other panels. A move there comes back as the
+    // group's anchor, saved in [timers] as the drag handles and sliders save it.
+    void RecastModule::FollowEditor(Context& ctx)
     {
+        const float k = ctx.layout.screenH / 1080.0f;
+        auto follow   = [&](const char* id, Group& grp, bool shown) {
+            const timergroup::Box b = timergroup::BoxOf(grp.x, grp.y, kBarW * grp.scale, kStep * grp.scale, grp.maxRows, grp.bottom);
+            Rect r{b.x, b.y, b.w, b.h};
+            if (!ember::usab::host::FollowPanel(id, r, k, shown))
+                return;
+            timergroup::AnchorOf(timergroup::Box{r.x, r.y, b.w, b.h}, grp.bottom, grp.x, grp.y);
+            ctx.MarkDirty();
+        };
+        follow("timers_recast", recast_, show_ && recast_.enabled);
+        follow("timers_party", partyGroup_, show_ && party_ && partyGroup_.enabled);
+        follow("timers_buffs", buffGroup_, show_ && buffGroup_.enabled);
+        follow("timers_respawns", respawnGroup_, show_ && respawns_ && respawnGroup_.enabled);
+    }
+
+    void RecastModule::Render(Context& ctx, host::Gui* gui)
+    {
+        FollowEditor(ctx);
         if (!show_)
             return;
         const double now = Now();
@@ -336,27 +395,122 @@ namespace farplaneui
                 const uint32_t id = t.icon & 0xFFFF, job = t.icon >> 16;
                 rows.push_back({&t.name, &t.tooltip, Icon(ctx, t.spell ? "spells" : "abilities", id, t.spell ? 0 : job), t.left, t.total, t.done != 0});
             }
-            DrawGroup(ctx, gui, "##fpui_recast", rows, recast_, 0);
+            DrawGroup(ctx, gui, "##fpui_recast", rows, recast_, kGroupRecast);
         }
         if (party_ && partyGroup_.enabled)
         {
             rows.clear();
-            std::vector<std::string> labels;
-            labels.reserve(partyTimers_.size());
-            for (const auto& [key, t] : partyTimers_)
-                labels.push_back(memberName_ ? t.member + ": " + t.ability : t.ability);
-            size_t i = 0;
-            for (const auto& [key, t] : partyTimers_)
+            std::vector<std::string> labels, tips;
+            if (groupByName_)
             {
-                const double left = t.expires - now;
-                rows.push_back({&labels[i++], &t.tooltip, t.recastId < 0x10000 ? Icon(ctx, "abilities", t.recastId, t.job) : nullptr, left, t.total, left <= 0});
+                // One row per ability: the member whose recast is ready first sets the bar; the tooltip lists everyone.
+                std::vector<const PartyTimer*> src;
+                std::vector<timergroup::Entry> es;
+                for (const auto& [key, t] : partyTimers_)
+                {
+                    es.push_back({t.ability, t.member, t.expires - now, t.total, src.size()});
+                    src.push_back(&t);
+                }
+                const auto groups = timergroup::Build(es);
+                labels.reserve(groups.size());
+                tips.reserve(groups.size());
+                for (const auto& g : groups)
+                {
+                    labels.push_back(timergroup::Label(g, memberName_));
+                    tips.push_back(g.members.size() > 1 ? timergroup::Tooltip(g) : src[g.index]->tooltip);
+                    const PartyTimer& t = *src[g.index];
+                    rows.push_back({&labels.back(), &tips.back(), t.recastId < 0x10000 ? Icon(ctx, "abilities", t.recastId, t.job) : nullptr, g.left, g.total,
+                        g.left <= 0});
+                }
             }
-            DrawGroup(ctx, gui, "##fpui_partytimers", rows, partyGroup_, 1);
+            else
+            {
+                labels.reserve(partyTimers_.size());
+                for (const auto& [key, t] : partyTimers_)
+                    labels.push_back(memberName_ ? t.member + ": " + t.ability : t.ability);
+                size_t i = 0;
+                for (const auto& [key, t] : partyTimers_)
+                {
+                    const double left = t.expires - now;
+                    rows.push_back({&labels[i++], &t.tooltip, t.recastId < 0x10000 ? Icon(ctx, "abilities", t.recastId, t.job) : nullptr, left, t.total, left <= 0});
+                }
+            }
+            DrawGroup(ctx, gui, "##fpui_partytimers", rows, partyGroup_, kGroupParty);
         }
+        if (buffGroup_.enabled && !ctx.partyBuffs.empty())
+        {
+            // Party buffs (songs, enhancing magic on members; tracked by mod_pbuffs): the spell's icon, else the status icon.
+            rows.clear();
+            std::vector<std::string> labels, tips;
+            auto iconOf = [&](const Context::PartyBuffRow& b) {
+                IDirect3DTexture8* ic = Icon(ctx, "spells", b.spell, 0);
+                return ic != nullptr ? ic : mod::StatusIcon(ctx, b.buff);
+            };
+            if (groupByName_)
+            {
+                // One row per song / spell: the member it falls off first sets the bar; the tooltip lists everyone.
+                std::vector<timergroup::Entry> es;
+                es.reserve(ctx.partyBuffs.size());
+                for (size_t k = 0; k < ctx.partyBuffs.size(); ++k)
+                    es.push_back({ctx.partyBuffs[k].spellName, ctx.partyBuffs[k].member, ctx.partyBuffs[k].left, ctx.partyBuffs[k].total, k,
+                        ctx.partyBuffs[k].age});
+                const auto groups = timergroup::Build(es);
+                labels.reserve(groups.size());
+                tips.reserve(groups.size());
+                for (const auto& g : groups)
+                {
+                    const auto& b = ctx.partyBuffs[g.index];
+                    labels.push_back(timergroup::Label(g, memberName_));
+                    tips.push_back(g.members.size() > 1 || g.missed ? timergroup::Tooltip(g) : b.tooltip);
+                    rows.push_back({&labels.back(), &tips.back(), iconOf(b), g.left, g.total, false});
+                }
+            }
+            else
+            {
+                labels.reserve(ctx.partyBuffs.size());
+                for (const auto& b : ctx.partyBuffs)
+                    labels.push_back(memberName_ ? b.member + ": " + b.spellName : b.spellName);
+                size_t i = 0;
+                for (const auto& b : ctx.partyBuffs)
+                    rows.push_back({&labels[i++], &b.tooltip, iconOf(b), b.left, b.total, false});
+            }
+            DrawGroup(ctx, gui, "##fpui_partybuffs", rows, buffGroup_, kGroupBuffs);
+        }
+        RenderRespawns(ctx, gui, now);
+    }
+
+    // The current zone's placeholder respawns, each named for its NM: the bar drains to the earliest respawn, then
+    // across the window until it ends.
+    void RecastModule::RenderRespawns(Context& ctx, host::Gui* gui, double now)
+    {
+        if (!respawns_ || !respawnGroup_.enabled)
+            return;
+        auto* mm    = ctx.core->GetMemoryManager();
+        auto* party = mm != nullptr ? mm->GetParty() : nullptr;
+        if (party == nullptr)
+            return;
+        const auto views = respawnTimers_.Active(party->GetMemberZone(0), now);
+        std::vector<std::string> labels, tips;
+        labels.reserve(views.size());
+        tips.reserve(views.size());
+        std::vector<Row> rows;
+        rows.reserve(views.size());
+        for (const auto& v : views)
+        {
+            const phtimers::Timer& t = *v.timer;
+            labels.push_back(phtimers::Label(t) + phtimers::Suffix(v));
+            std::string window = phtimers::Clock(t.respawnMin);
+            if (t.respawnMax > t.respawnMin)
+                window += " to " + phtimers::Clock(t.respawnMax);
+            const std::string who = t.nms.empty() ? "" : "\nPlaceholder: " + t.name;
+            tips.push_back(phtimers::Label(t) + who + "\n" + phtimers::Status(v) + "\nRespawns " + window + " after it died.");
+            rows.push_back({&labels.back(), &tips.back(), nullptr, v.left, v.total, false});
+        }
+        DrawGroup(ctx, gui, "##fpui_respawns", rows, respawnGroup_, kGroupRespawns);
     }
 
     // One tTimers stack: soonest first, the first row at the anchor (growing up when bottom-justified).
-    void RecastModule::DrawGroup(Context& ctx, IGuiManager* gui, const char* id, std::vector<Row>& rows, Group& grp, int index)
+    void RecastModule::DrawGroup(Context& ctx, host::Gui* gui, const char* id, std::vector<Row>& rows, Group& grp, int index)
     {
         std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.left == b.left ? *a.name < *b.name : a.left < b.left; });
         if (static_cast<int>(rows.size()) > grp.maxRows)
@@ -372,8 +526,6 @@ namespace farplaneui
                                    ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove;
         if (gui->Begin(id, nullptr, f))
         {
-            IDirect3DTexture8* outline = ctx.textures != nullptr ? ctx.textures->File(ctx.resourceDir + "ttimers\\outline_farplane9.png") : nullptr;
-            IDirect3DTexture8* bar     = ctx.textures != nullptr ? ctx.textures->File(ctx.resourceDir + "ttimers\\bar_farplane9.png") : nullptr;
             const ImVec2 mouse         = gui->GetIO().MousePos;
             const bool flashOn         = std::fmod(Now(), 0.4) < 0.2; // completion flash: 0.2 s on / off
             gui->PushFont(font_, kFont * s * 1.25f);                  // gdi point height -> ImGui pixel size
@@ -383,8 +535,6 @@ namespace farplaneui
             for (const Row& r : rows)
             {
                 const float x = grp.x;
-                if (outline != nullptr && look_ == 0)
-                    ui::ImageAt(gui, outline, ImVec2(x, y), ImVec2(w, h), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
                 const Rgba col = BarColor(r.done ? 0.0 : r.left, grp.reverse);
                 float frac     = 0;
                 if (r.done)
@@ -394,15 +544,7 @@ namespace farplaneui
                     const float pct = static_cast<float>(std::clamp(r.left / std::max(0.01, r.total), 0.0, 1.0));
                     frac            = grp.countDown ? pct : 1.0f - pct; // count up: fills as the recast runs out
                 }
-                if (look_ == 1) // Bar Styles (shape / fill from that module; trough included)
-                    mod::DrawBar(ctx, gui, ImVec2(x, y), ImVec2(w, h), frac, col, 1.0f, false);
-                else if (frac > 0)
-                {
-                    if (bar != nullptr)
-                        ui::ImageAt(gui, bar, ImVec2(x, y), ImVec2(w * frac, h), ImVec2(0, 0), ImVec2(frac, 1), col);
-                    else if (ctx.white != nullptr)
-                        ui::ImageAt(gui, ctx.white, ImVec2(x + 1, y + 1), ImVec2((w - 2) * frac, h - 2), ImVec2(0, 0), ImVec2(1, 1), col);
-                }
+                mod::DrawBar(ctx, gui, ImVec2(x, y), ImVec2(w, h), frac, col, 1.0f, true); // the dock theme's bar, trough included
                 if (r.icon != nullptr)
                     ui::ImageAt(gui, r.icon, ImVec2(x, y), ImVec2(kIcon * s, kIcon * s), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
                 const float ty = y + (h - textH) * 0.5f;
@@ -447,7 +589,10 @@ namespace farplaneui
                     ctx.MarkDirty();
                 }
                 if (gui->IsItemHovered())
-                    gui->SetTooltip(index == 0 ? "Drag: your recasts" : "Drag: party abilities");
+                    gui->SetTooltip(index == kGroupRecast  ? "Drag: your recasts"
+                                    : index == kGroupParty ? "Drag: party abilities"
+                                    : index == kGroupBuffs ? "Drag: party buffs"
+                                                           : "Drag: respawns");
                 gui->PopID();
             }
         }
@@ -455,7 +600,7 @@ namespace farplaneui
         gui->End();
     }
 
-    void RecastModule::Load(IConfigurationManager* cfg, const char* alias)
+    void RecastModule::Load(host::Config* cfg, const char* alias)
     {
         constexpr const char* S = "timers";
         show_          = cfg->GetBool(alias, S, "show", show_);
@@ -465,12 +610,13 @@ namespace farplaneui
         partySelf_     = cfg->GetBool(alias, S, "partySelf", partySelf_);
         partyAlliance_ = cfg->GetBool(alias, S, "partyAlliance", partyAlliance_);
         memberName_    = cfg->GetBool(alias, S, "memberName", memberName_);
+        groupByName_   = cfg->GetBool(alias, S, "groupByName", groupByName_);
         tenths_        = cfg->GetBool(alias, S, "tenths", tenths_);
         animate_       = cfg->GetBool(alias, S, "animate", animate_);
         tooltips_      = cfg->GetBool(alias, S, "tooltips", tooltips_);
         locked_        = cfg->GetBool(alias, S, "locked", locked_);
-        look_          = std::clamp(cfg->GetInt32(alias, S, "look", look_), 0, 1);
         completion_    = std::clamp(cfg->GetFloat(alias, S, "completion", completion_), 0.0f, 10.0f);
+        respawns_      = cfg->GetBool(alias, S, "respawns", respawns_);
         auto group = [&](const char* p, Group& g) {
             const std::string k(p);
             g.enabled   = cfg->GetBool(alias, S, (k + "Enabled").c_str(), g.enabled);
@@ -484,8 +630,10 @@ namespace farplaneui
         };
         group("recast", recast_);
         group("party", partyGroup_);
+        group("buffs", buffGroup_);
+        group("respawn", respawnGroup_);
     }
-    void RecastModule::Save(IConfigurationManager* cfg, const char* alias) const
+    void RecastModule::Save(host::Config* cfg, const char* alias) const
     {
         constexpr const char* S = "timers";
         ui::SetB(cfg, alias, S, "show", show_);
@@ -495,12 +643,13 @@ namespace farplaneui
         ui::SetB(cfg, alias, S, "partySelf", partySelf_);
         ui::SetB(cfg, alias, S, "partyAlliance", partyAlliance_);
         ui::SetB(cfg, alias, S, "memberName", memberName_);
+        ui::SetB(cfg, alias, S, "groupByName", groupByName_);
         ui::SetB(cfg, alias, S, "tenths", tenths_);
         ui::SetB(cfg, alias, S, "animate", animate_);
         ui::SetB(cfg, alias, S, "tooltips", tooltips_);
         ui::SetB(cfg, alias, S, "locked", locked_);
-        ui::SetI(cfg, alias, S, "look", look_);
         ui::SetF(cfg, alias, S, "completion", completion_);
+        ui::SetB(cfg, alias, S, "respawns", respawns_);
         auto group = [&](const char* p, const Group& g) {
             const std::string k(p);
             ui::SetB(cfg, alias, S, (k + "Enabled").c_str(), g.enabled);
@@ -514,6 +663,8 @@ namespace farplaneui
         };
         group("recast", recast_);
         group("party", partyGroup_);
+        group("buffs", buffGroup_);
+        group("respawn", respawnGroup_);
     }
     auto RecastModule::Command(Context& ctx, const std::vector<std::string>& args) -> bool
     {
@@ -535,16 +686,41 @@ namespace farplaneui
             partyTimers_.clear();
             return true;
         }
-        ctx.Print("/fpui recast [show|hide] | unlock (drag the handles) | lock | clear (party timers)");
+        if (sub == "group")
+        {
+            const std::string v = args.size() > 1 ? ui::Lower(args[1]) : std::string();
+            groupByName_ = ui::OnOff(v, groupByName_);
+            ctx.MarkDirty();
+            ctx.Print(groupByName_ ? "Timers: party abilities and buffs grouped by name (hover a row for each member)." : "Timers: one row per member.");
+            return true;
+        }
+        if (sub == "respawns")
+        {
+            const std::string v = args.size() > 1 ? ui::Lower(args[1]) : std::string();
+            if (v == "clear")
+            {
+                respawnTimers_.Clear();
+                ctx.Print("Timers: respawn timers cleared.");
+                return true;
+            }
+            if (!v.empty() && v != "on" && v != "off")
+            {
+                ctx.Print("/fpui recast respawns [on|off|clear]");
+                return true;
+            }
+            respawns_ = ui::OnOff(v, respawns_);
+            ctx.MarkDirty();
+            ctx.Print(respawns_ ? "Timers: placeholder respawn timers on." : "Timers: placeholder respawn timers off.");
+            return true;
+        }
+        ctx.Print("/fpui recast [show|hide] | unlock (drag the handles) | lock | clear (party timers) | group [on|off] | respawns [on|off|clear]");
         return true;
     }
-    void RecastModule::RenderSettings(Context& ctx, IGuiManager* gui)
+    void RecastModule::RenderSettings(Context& ctx, host::Gui* gui)
     {
         cfg::Grid g(gui, ctx);
-        bool ch = g.Toggle("Enabled", "tTimers-style recast bars (Farplane IX skin).", show_);
+        bool ch = g.Toggle("Enabled", "tTimers-style recast bars, in the dock theme's bar.", show_);
         ch |= g.Toggle("Locked", "Turn off to show a drag handle next to each group's anchor.", locked_);
-        static const char* const kLooks[] = {"Farplane IX (tTimers)", "Bar Styles"};
-        ch |= g.Choice("Bar look", "Farplane IX: the tTimers skin. Bar Styles: the shape and fill chosen in the Bar Styles module (its \"Timers and cast bar\" switch must be on).", look_, kLooks, 2);
         ch |= g.Toggle("Show tenths", "A decimal place under one minute.", tenths_);
         ch |= g.Toggle("Animate completion", "A finished timer flashes its full bar before leaving.", animate_);
         ch |= g.Slider("Completion time", "Seconds a finished timer flashes.", completion_, 0.0f, 10.0f, "%.0f");
@@ -570,10 +746,22 @@ namespace farplaneui
         g.Section("Party abilities");
         ch |= g.Toggle("Party abilities", "Party members' job ability recasts.", party_);
         ch |= g.Toggle("Show member name", "\"Name: Ability\" labels.", memberName_);
+        ch |= g.Toggle("Group by name", "One row per ability or song (\"Mage's Ballad \xC3\x97" "5\"), timed by the member it ends or comes back for first. "
+                                        "Hover a row for each member's time. Applies to party buffs too.", groupByName_);
         ch |= g.Toggle("Include yourself", "Also list your own job abilities here.", partySelf_);
         ch |= g.Toggle("Include alliance", "Also track alliance members.", partyAlliance_);
         gui->PushID("party");
         group(partyGroup_, 1557.0f, 517.0f);
+        gui->PopID();
+        g.Section("Party buffs");
+        g.Info("Tracking", "Songs and enhancing magic on party members; what is tracked is set on the Party Buff Timers page. \"Show member name\" above applies here too.");
+        gui->PushID("buffs");
+        group(buffGroup_, 1262.0f, 517.0f);
+        gui->PopID();
+        g.Section("Respawns");
+        ch |= g.Toggle("Respawn timers", "When a placeholder (or an NM with its own respawn) dies near you, by anyone, time its respawn: the bar runs to the earliest respawn, then across the window until it closes. Current zone only; kept until you unload.", respawns_);
+        gui->PushID("respawn");
+        group(respawnGroup_, 297.0f, 517.0f);
         gui->PopID();
         g.Info("Source", "Recast reported by the server (their merits and gear included); Blood Pacts use the base recast.");
         if (ch)
