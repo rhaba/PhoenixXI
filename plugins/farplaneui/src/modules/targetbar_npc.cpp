@@ -35,11 +35,11 @@ namespace farplaneui
                 ui::ImageAt(gui, ic, ImVec2(p.x, p.y + std::floor((lineH - kIconPx) * 0.5f)), ImVec2(kIconPx, kIconPx), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
             gui->Dummy(ImVec2(kIconPx, lineH));
             gui->SameLine(0.0f, 6.0f);
-            gui->TextColored(ToVec4(t.ivory), "%s", ItemName(it, id).c_str());
+            gui->TextColored(ember::Ink(t.ivory), "%s", ItemName(it, id).c_str());
             if (!note.empty())
             {
                 gui->SameLine(0.0f, 6.0f);
-                gui->TextColored(ToVec4(t.dim), "(%s)", note.c_str());
+                gui->TextColored(ember::Ink(t.dim), "(%s)", note.c_str());
                 if (!tip.empty() && gui->IsItemHovered())
                     gui->SetTooltip("%s", tip.c_str());
             }
@@ -49,7 +49,7 @@ namespace farplaneui
                 gui->SameLine(0.0f, 0.0f);
                 const float avail = gui->GetContentRegionAvail().x;
                 gui->SetCursorPosX(gui->GetCursorPosX() + std::max(8.0f, avail - w));
-                gui->TextColored(ToVec4(valueDim ? t.dim : t.amber), "%s", value);
+                gui->TextColored(ember::Ink(valueDim ? t.dim : t.amber), "%s", value);
             }
         }
     } // namespace
@@ -140,20 +140,20 @@ namespace farplaneui
             pos_ = gui->GetWindowPos();
             auto head = [&](const char* text) {
                 gui->Dummy(ImVec2(0, 4));
-                gui->TextColored(ToVec4(t.amber), "%s", text);
+                gui->TextColored(ember::Ink(t.amber), "%s", text);
                 const ImVec2 p = gui->GetCursorScreenPos();
                 ui::ImageAt(gui, ctx.white, p, ImVec2(gui->GetContentRegionAvail().x, 1), ImVec2(0, 0), ImVec2(1, 1), t.amber, 0.18f);
                 gui->Dummy(ImVec2(0, 3));
             };
             auto note = [&](const char* text) {
                 gui->PushTextWrapPos(gui->GetCursorPosX() + 380.0f);
-                gui->TextColored(ToVec4(t.muted), "%s", text);
+                gui->TextColored(ember::Ink(t.muted), "%s", text);
                 gui->PopTextWrapPos();
             };
 
             // Title and close.
             const float closeS = std::floor(kHitPx * scale);
-            gui->TextColored(ToVec4(t.ivory), "%s", rec->name.c_str());
+            gui->TextColored(ember::Ink(t.ivory), "%s", rec->name.c_str());
             gui->SameLine(std::max(gui->GetCursorPosX() + 8.0f, gui->GetWindowWidth() - 14.0f - closeS));
             if (gui->Button("x##npcinfo", ImVec2(closeS, closeS)))
                 open_ = false;

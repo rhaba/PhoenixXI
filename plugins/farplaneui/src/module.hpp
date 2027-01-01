@@ -19,6 +19,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX // windows.h min/max macros break std::min/std::max under MSVC (C2589)
 #endif
+#include "dockarrange.hpp"
 #include "host/host.hpp"
 #include "action.hpp"
 #include "packets.hpp"
@@ -141,6 +142,9 @@ namespace farplaneui
         bool panels{false};  // the Panels layout: no dock, each of its panels in its own frame (ember::PanelFrames)
         float panelInset{0}; // there, a frame's border around its panel
         float frameRise{0};  // from a dock panel's top to its frame's top: tileRoom in the dock, its own frame's top in Panels
+        float dockUi{1};     // Ember Dock: the UI scale it has room for
+        ember::dockarrange::Scales dockScales{}; // and its panels' own scales
+        float chatZoom{1};   // the size of what is in the chat: the UI scale and the chat's own
         float pillAnchor{0}; // the top the status row stands on: the dock's, or where it would be in Panels
         Rect targetbar, ticks, points;
         Rect castBar; // player cast bar; the same owner as the pill row (1080p logical, then floor)
@@ -486,6 +490,7 @@ namespace farplaneui
         bool networkOn{false};      // the network readout is on and works here (mod_network sets it every frame, mod_native clears it)
         Rect targetBarRect{};       // where the target bar was drawn this frame (empty: not shown)
         float compassTop{0};        // top of the compass / zone pill block this frame (screen px; 0 = not shown)
+        Rect compassRose, compassRibbon; // the compass with its letters, and the zone pill under it (screen px; w = 0 when off)
         bool worldInfoToggle{false}; // the clock pill's World Info button was clicked (mod_compass -> mod_worldinfo)
         bool resetLayout{false};     // Settings' Reset layout was confirmed (mod_mask -> the plugin, which owns every panel)
         bool luAshitacastActive{false}; // LuAshitacast answered with a profile loaded (mod_luashitacast)

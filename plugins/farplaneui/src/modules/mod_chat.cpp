@@ -28,6 +28,7 @@
  * client. Identical NPC or system text inside 0.4 s is one burst; 150/151 keep a 5 s window.
  */
 #include "common.hpp"
+#include "../gamecode.hpp"
 #include "../chatowner.hpp"
 #include "../ember_rail.h"
 #include "chatpublish.hpp"
@@ -778,7 +779,18 @@ namespace farplaneui
     }
     auto ChatModule::HoldsLogKeyFromGame(void) const -> bool
     {
-        return chatexpand::HoldsLogKeyFromGame({LogKeyIsOurs(), !mod::TopMenuName().empty()});
+        chatexpand::LogKeyFacts f;
+        f.ours = LogKeyIsOurs();
+        if (!f.ours)
+            return false;
+        const std::string menu = mod::TopMenuName();
+        f.menuOpen             = !menu.empty();
+        if (f.menuOpen) // hidden windows too: another addon may draw its own list over the game's
+            gamecode::ForEachWindow([&](const gamecode::Window& w) {
+                if (!f.sortBox && !w.Closing())
+                    f.sortBox = chatexpand::SortBoxBeside(menu, w.Name().data());
+            });
+        return chatexpand::HoldsLogKeyFromGame(f);
     }
     auto ChatModule::EnterBlocked(void) -> bool
     {
@@ -1153,13 +1165,13 @@ namespace farplaneui
         {
             const auto& t  = ember::T();
             const ImVec2 p = gui->GetCursorScreenPos();
-            const float w = gui->GetContentRegionAvail().x, h = t.S(t.inputH);
+            const float w = gui->GetContentRegionAvail().x, h = Zoomed(t.inputH);
             ember::Track(ctx, gui, p, ImVec2(w, h));
             const float ty     = p.y + (h - gui->GetTextLineHeight()) * 0.5f;
             const char* tag    = "Game input  ";
             const float tagW   = gui->CalcTextSize(tag).x;
-            ember::Text(gui, ImVec2(p.x + t.S(12), ty), t.amber, tag);
-            ember::Text(gui, ImVec2(p.x + t.S(12) + tagW, ty), t.ivory, line.c_str());
+            ember::Text(gui, ImVec2(p.x + Zoomed(12), ty), t.amber, tag);
+            ember::Text(gui, ImVec2(p.x + Zoomed(12) + tagW, ty), t.ivory, line.c_str());
             gui->SetCursorScreenPos(p);
             gui->Dummy(ImVec2(w, h));
             return;
@@ -1190,9 +1202,9 @@ namespace farplaneui
             {
                 const auto& t  = ember::T();
                 const ImVec2 p = gui->GetCursorScreenPos();
-                const float w = gui->GetContentRegionAvail().x, h = t.S(t.inputH);
+                const float w = gui->GetContentRegionAvail().x, h = Zoomed(t.inputH);
                 ember::Track(ctx, gui, p, ImVec2(w, h));
-                ember::Text(gui, ImVec2(p.x + t.S(12), p.y + (h - gui->GetTextLineHeight()) * 0.5f), t.dim, "Press Space or / to chat");
+                ember::Text(gui, ImVec2(p.x + Zoomed(12), p.y + (h - gui->GetTextLineHeight()) * 0.5f), t.dim, "Press Space or / to chat");
                 gui->SetCursorScreenPos(p);
                 gui->Dummy(ImVec2(w, h));
                 return;
@@ -1213,7 +1225,7 @@ namespace farplaneui
         // otherwise look blank even though the bytes are in the line.
         const bool cjkField = cjkFont_ != nullptr;
         if (cjkField)
-            gui->PushFont(cjkFont_, fontSize_);
+            gui->PushFont(cjkFont_, fontSize_ * zoom_);
         // A line too long for the field is drawn smaller, just enough to fit (down to 70% of the
         // chat size), so the whole message stays in view while it is typed; past that it scrolls,
         // as any text box does. The user's choice, 2026-11-24. Measured at the field's normal size,
@@ -1228,7 +1240,7 @@ namespace farplaneui
         }
         float fit = 1.0f;
         {
-            const float padX = em ? ember::T().S(12) : gui->GetStyle().FramePadding.x;
+            const float padX = em ? Zoomed(12) : gui->GetStyle().FramePadding.x;
             const float room = gui->GetContentRegionAvail().x - 2.0f * padX - (counterDue ? counterTextW + padX : 0.0f);
             // inputBuf_ is last frame's text: room is kept for one more wide letter, so the text is
             // already small enough when the next key lands and the box never has cause to scroll.
@@ -1250,16 +1262,16 @@ namespace farplaneui
         if (em)
         {
             const auto& t = ember::T();
-            gui->PushStyleVar(ImGuiStyleVar_FrameRounding, ember::Corner(t.S(t.inputH) * 0.5f));
+            gui->PushStyleVar(ImGuiStyleVar_FrameRounding, ember::Corner(Zoomed(t.inputH) * 0.5f));
             gui->PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-            gui->PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(t.S(12), std::max(1.0f, (t.S(t.inputH) - gui->GetTextLineHeight()) * 0.5f)));
+            gui->PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(Zoomed(12), std::max(1.0f, (Zoomed(t.inputH) - gui->GetTextLineHeight()) * 0.5f)));
             gui->PushStyleColor(ImGuiCol_FrameBg, ToVec4(t.track));
             gui->PushStyleColor(ImGuiCol_Border, ToVec4(t.edge));
             emStyles = 3, emColors = 2;
         }
         else
         {
-            gui->TextColored(ToVec4(art::ember), ">");
+            gui->TextColored(ember::Ink(art::ember), ">");
             gui->SameLine();
         }
         // Near the game's limit a counter shows at the right end, inside the field (the user's choice,
@@ -1277,13 +1289,13 @@ namespace farplaneui
             if (em)
             {
                 fieldMin  = gui->GetCursorScreenPos();
-                fieldSize = ImVec2(gui->GetContentRegionAvail().x, ember::T().S(ember::T().inputH));
+                fieldSize = ImVec2(gui->GetContentRegionAvail().x, Zoomed(ember::T().inputH));
                 gui->ProgressBar(0.0f, fieldSize, "##"); // the same frame the text box draws: background, hairline, rounding
                 gui->SetCursorScreenPos(fieldMin);
                 gui->PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
                 gui->PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
                 counterColors = 2;
-                counterW += ember::T().S(12) - gui->GetStyle().ItemSpacing.x; // the field's own inner margin at the right
+                counterW += Zoomed(12) - gui->GetStyle().ItemSpacing.x; // the field's own inner margin at the right
             }
         }
         gui->PushItemWidth(counterW > 0.0f ? -counterW : -1.0f);
@@ -1320,11 +1332,11 @@ namespace farplaneui
             const float y      = inMin.y + (inMax.y - inMin.y - gui->GetTextLineHeight()) * 0.5f;
             const bool full    = inputLength_ >= kGameLineMax;
             if (em)
-                ember::TextRight(gui, fieldMin.x + fieldSize.x - ember::T().S(12), y, full ? ember::T().amber : ember::T().dim, counter);
+                ember::TextRight(gui, fieldMin.x + fieldSize.x - Zoomed(12), y, full ? ember::T().amber : ember::T().dim, counter);
             else
             {
                 gui->SameLine();
-                gui->TextColored(ToVec4(full ? art::ember : art::gold_hi), "%s", counter);
+                gui->TextColored(ember::Ink(full ? art::ember : art::gold_hi), "%s", counter);
             }
             gui->SetCursorScreenPos(cursor); // what follows is laid out as if the counter were not there
         }
@@ -1353,7 +1365,7 @@ namespace farplaneui
                 {
                     const std::string t = "{" + compList_[static_cast<size_t>(i)] + "}";
                     if (i == compIndex_)
-                        gui->TextColored(ToVec4(art::ember), "%s", t.c_str());
+                        gui->TextColored(ember::Ink(art::ember), "%s", t.c_str());
                     else
                         gui->TextUnformatted(t.c_str());
                 }
@@ -1889,7 +1901,7 @@ namespace farplaneui
             for (const auto& seg : l.segs)
                 if (TextNeedsCjk(seg.text)) { cjk = true; break; }
         if (cjk)
-            gui->PushFont(cjkFont_, fontSize_);
+            gui->PushFont(cjkFont_, fontSize_ * zoom_);
         Rgba base = ctx.palette != nullptr ? ctx.palette->text : Rgba{0.90f, 0.88f, 0.84f, 1.0f};
         if (Rgba fromGame{}; GameColour(l.mode, fromGame))
             base = fromGame;
@@ -1932,7 +1944,7 @@ namespace farplaneui
                     gui->SameLine(0.0f, 0.0f);
                 }
             }
-            gui->TextColored(ToVec4(col), "%s", scratch.c_str());
+            gui->TextColored(ember::Ink(col), "%s", scratch.c_str());
             x += w;
             first = false;
         };
@@ -2006,18 +2018,41 @@ namespace farplaneui
         return out;
     }
 
+    void ChatModule::SetZoom(float zoom)
+    {
+        if (std::fabs(zoom - zoom_) < 0.001f)
+            return;
+        zoom_ = zoom;
+        for (const Line& line : lines_) // measured at the old size
+            line.height = line.heightExpanded = -1.0f;
+    }
+    auto ChatModule::Zoomed(float v) const -> float { return ember::T().S(v) * zoom_; }
+    auto ChatModule::TabFit(host::Gui* gui) const -> float
+    {
+        const auto& t = ember::T();
+        gui->PushFont(nullptr, std::max(10.0f, Zoomed(12)));
+        float need = 0.0f;
+        for (const Tab& tab : tabs_)
+            need += gui->CalcTextSize(tab.name.c_str()).x + 2.0f * Zoomed(t.tabPadX) + Zoomed(t.tabGap);
+        gui->PopFont();
+        const float room = gui->GetContentRegionAvail().x;
+        return need > room && room > 1.0f ? std::max(0.5f, room / need) : 1.0f;
+    }
+
     void ChatModule::DrawFullTabs(Context& ctx, host::Gui* gui)
     {
         if (tabs_.empty())
             return;
         const bool emberOn = ember::On();
         const auto& theme  = ember::T();
+        float tabs         = 1.0f;
         if (emberOn)
         {
-            gui->PushFont(nullptr, std::max(10.0f, theme.S(12)));
-            gui->PushStyleVar(ImGuiStyleVar_FrameRounding, ember::Corner(theme.S(theme.tabH) * 0.5f));
+            tabs = TabFit(gui);
+            gui->PushFont(nullptr, std::max(10.0f, Zoomed(12) * tabs));
+            gui->PushStyleVar(ImGuiStyleVar_FrameRounding, ember::Corner(Zoomed(theme.tabH) * tabs * 0.5f));
             gui->PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-            gui->PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(theme.S(theme.tabPadX), std::max(0.0f, (theme.S(theme.tabH) - gui->GetTextLineHeight()) * 0.5f)));
+            gui->PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(Zoomed(theme.tabPadX) * tabs, std::max(0.0f, (Zoomed(theme.tabH) * tabs - gui->GetTextLineHeight()) * 0.5f)));
         }
         for (size_t i = 0; i < tabs_.size(); ++i)
         {
@@ -2030,7 +2065,7 @@ namespace farplaneui
                 gui->PushStyleColor(ImGuiCol_Border, ToVec4(active ? Rgba{0, 0, 0, 0} : theme.edgeDim));
                 gui->PushStyleColor(ImGuiCol_Text, ToVec4(active ? theme.ivory : theme.muted));
                 if (i > 0)
-                    gui->SameLine(0.0f, theme.S(theme.tabGap));
+                    gui->SameLine(0.0f, Zoomed(theme.tabGap) * tabs);
             }
             else
             {
@@ -2055,13 +2090,13 @@ namespace farplaneui
         if (scrollLock_)
         {
             gui->SameLine();
-            gui->TextColored(ToVec4(art::ember), "[scroll lock]");
+            gui->TextColored(ember::Ink(art::ember), "[scroll lock]");
         }
         if (emberOn)
         {
             gui->PopStyleVar(3);
             gui->PopFont();
-            gui->Dummy(ImVec2(0, ember::T().S(2)));
+            gui->Dummy(ImVec2(0, Zoomed(2)));
         }
     }
 
@@ -2079,7 +2114,7 @@ namespace farplaneui
         {
             gui->PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gui->GetStyle().ItemSpacing.x, lineGap_));
             // Last frame's scroll max. A reader who was at the bottom follows the lines added this frame.
-            const bool atBottom = gui->GetScrollY() >= gui->GetScrollMaxY() - 4.0f;
+            const bool atBottom = follow_[slot == 0 ? 0 : 1].AtBottom(gui->GetScrollY(), gui->GetScrollMaxY(), gui->GetWindowWidth(), gui->GetWindowHeight(), zoom_);
             bool jump           = slot == 0 ? scrollToBottom_ : jumpExpanded_;
             if (slot == 0)
                 scrollToBottom_ = false;
@@ -2213,7 +2248,7 @@ namespace farplaneui
             return;
         gui->PushStyleVar(ImGuiStyleVar_Alpha, alpha);
         const bool base = ember::style::PushBase(gui, sh / 1080.0f);
-        gui->PushFont(font_, fontSize_);
+        gui->PushFont(font_, fontSize_ * zoom_);
         DrawFullTabs(ctx, gui);
         DrawLines(ctx, gui, 1, 0.0f);
         gui->Dummy(ImVec2(0, 0)); // ImGui 1.92: an item must follow any SetCursorScreenPos before End
@@ -2419,6 +2454,7 @@ namespace farplaneui
 
     void ChatModule::Render(Context& ctx, host::Gui* gui)
     {
+        SetZoom(ctx.layout.chatZoom);
         StepStatusKeys();
         mod::chatLine.usable = LineUsable();
         // The game's own input bar opened while ours was usable: nothing in the SDK closes it, so report what opened
@@ -2496,15 +2532,16 @@ namespace farplaneui
             const ImVec2 dp = gui->GetWindowPos(), ds = gui->GetWindowSize();
             chatRect_           = chatexpand::Rect{dp.x, dp.y, ds.x, ds.y}; // where the expanded log grows from
             gui->SetScrollY(0.0f);
-            gui->PushFont(font_, fontSize_); // nullptr = current font at our size (imgui 1.92 dynamic fonts)
+            gui->PushFont(font_, fontSize_ * zoom_); // nullptr = current font at our size (imgui 1.92 dynamic fonts)
             // Tabs (Ember: rounded pills; ember when active)
             if (ember::On())
             {
                 const auto& t = ember::T();
-                gui->PushFont(nullptr, std::max(10.0f, t.S(12)));
-                gui->PushStyleVar(ImGuiStyleVar_FrameRounding, ember::Corner(t.S(t.tabH) * 0.5f));
+                const float tabs = TabFit(gui);
+                gui->PushFont(nullptr, std::max(10.0f, Zoomed(12) * tabs));
+                gui->PushStyleVar(ImGuiStyleVar_FrameRounding, ember::Corner(Zoomed(t.tabH) * tabs * 0.5f));
                 gui->PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-                gui->PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(t.S(t.tabPadX), std::max(0.0f, (t.S(t.tabH) - gui->GetTextLineHeight()) * 0.5f)));
+                gui->PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(Zoomed(t.tabPadX) * tabs, std::max(0.0f, (Zoomed(t.tabH) * tabs - gui->GetTextLineHeight()) * 0.5f)));
                 for (size_t i = 0; i < tabs_.size(); ++i)
                 {
                     const bool active = static_cast<int>(i) == activeTab_;
@@ -2514,7 +2551,7 @@ namespace farplaneui
                     gui->PushStyleColor(ImGuiCol_Border, ToVec4(active ? Rgba{0, 0, 0, 0} : t.edgeDim));
                     gui->PushStyleColor(ImGuiCol_Text, ToVec4(active ? t.ivory : t.muted));
                     if (i > 0)
-                        gui->SameLine(0.0f, t.S(t.tabGap));
+                        gui->SameLine(0.0f, Zoomed(t.tabGap) * tabs);
                     gui->PushID(static_cast<int>(i));
                     if (gui->Button(tabs_[i].name.c_str()) && !active)
                     {
@@ -2527,7 +2564,7 @@ namespace farplaneui
                 }
                 gui->PopStyleVar(3);
                 gui->PopFont();
-                gui->Dummy(ImVec2(0, t.S(2)));
+                gui->Dummy(ImVec2(0, Zoomed(2)));
             }
             else
             {
@@ -2565,10 +2602,10 @@ namespace farplaneui
             if (scrollLock_)
             {
                 gui->SameLine();
-                gui->TextColored(ToVec4(art::ember), "[scroll lock]");
+                gui->TextColored(ember::Ink(art::ember), "[scroll lock]");
             }
 
-            const float inputH = !inputEnabled_ ? 0.0f : ember::On() ? ember::T().S(ember::T().inputH) + gui->GetStyle().ItemSpacing.y : gui->GetFrameHeightWithSpacing();
+            const float inputH = !inputEnabled_ ? 0.0f : ember::On() ? Zoomed(ember::T().inputH) + gui->GetStyle().ItemSpacing.y : gui->GetFrameHeightWithSpacing();
             DrawLines(ctx, gui, 0, inputH);
             if (inputEnabled_)
                 RenderInput(ctx, gui);

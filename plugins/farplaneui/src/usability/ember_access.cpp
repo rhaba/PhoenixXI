@@ -149,7 +149,7 @@ void Panel::Draw(Pen* dl, const Input& in, edit::Layout& layout) {
     const float sw = (R - L) / 3.f;
     for (int i = 0; i < 3; ++i) {
         const ImVec2 p(std::floor(L + i * sw + (i ? 2 : 0)), y), q(std::floor(L + (i + 1) * sw - 2), y + std::floor(26 * k)); const bool on = std::fabs(g_text - segV[i]) < 0.01f;
-        dl->AddRectFilled(p, q, on ? st::WithAlpha(st::kEmber, 0.18f) : st::RGBA(14, 16, 32, 225), 6 * k);
+        dl->AddRectFilled(p, q, on ? st::WithAlpha(st::kEmber, 0.18f) : st::Ground(st::RGBA(14, 16, 32, 225)), 6 * k);
         dl->AddRect(p, q, on ? st::WithAlpha(st::kEmber, 0.85f) : st::Alloy(0.62f, 0.7f), 6 * k);
         st::DrawText(dl, ImVec2((p.x + q.x) * 0.5f, (p.y + q.y) * 0.5f), seg[i], fb, 11 * k, on ? st::kEmberHot : st::Alloy(0.86f), "mm");
         if (hit(p, q)) g_text = segV[i];

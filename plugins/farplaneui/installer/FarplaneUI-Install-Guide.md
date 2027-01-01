@@ -196,6 +196,7 @@ All commands start with `/fpui`. `/farplane` and `/farplaneui` work too.
 | `/fpui update` | Check for a new version now, and open the download page when there is one |
 | `/fpui <module> show` · `hide` | Show or hide a module (for example `/fpui chat hide`) |
 | `/fpui <module> undock` · `dock` · `lock` · `unlock` | Move a window, or put it back in the dock |
+| `/fpui theme flowerfield` · `moonlitlake` · `daynight` | The dock's look (also `brass`, `crystal`, `metalworks`, `whitegate`, `winter`). `daynight` changes with Vana'diel's time |
 | `/fpui items` | Toggle the Items window (Ctrl+I) |
 | `/fpui items equipment` | Toggle the Equipment window (Ctrl+E) |
 | `/fpui items hotkeys on` · `off` | Turn the Ctrl+I / Ctrl+E shortcuts on or off |
@@ -264,6 +265,7 @@ It builds on work by others:
 - **Fishing sound cues** (the "fish on" and "release it" clips) are from the PhoenixTracker addon by Skold, Grimwald and Slowed; the credit is also in `resources\farplaneui\sounds\fishing\`.
 - **Ember Glow** outlines are inspired by the HeadsUp plugin by Subligar (no code used).
 - **Ready Check thumbs** are from Phosphor Icons (phosphoricons.com, © 2023 Phosphor Icons), MIT licence; the licence text is in `resources\farplaneui\ember_dock\textures\readycheck\`.
-- **Fonts:** Cinzel, Inter, Oxanium, Barlow, Asap, El Messiri and Cairo, all under the SIL Open Font License; the licence texts are in `resources\farplaneui\fonts\`.
+- **Flower field and Moonlit lake artwork** (the landscape and the emblem) is Farplane's own.
+- **Fonts:** Cinzel, Inter, Oxanium, Barlow, Asap, El Messiri, Cairo and Cormorant Upright, all under the SIL Open Font License; the licence texts are in `resources\farplaneui\fonts\`.
 
 Final Fantasy XI is a registered trademark of Square Enix Co., Ltd. FarplaneUI is a fan-made project and is not affiliated with Square Enix.

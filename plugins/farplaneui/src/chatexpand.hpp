@@ -289,17 +289,31 @@ namespace farplaneui::chatexpand
         uint64_t armUntil{0}; // the arm window after this key (0: disarmed)
     };
 
-    // Whose F and numpad + are.
+    // Whose F and numpad + are. Read docs/adr/0002-log-keys-in-game-menus.md first: both halves of this have broken before.
     struct LogKeyFacts
     {
         bool ours{false};     // setting on, the chat window shown, nothing being typed, no modifier, no F, F taps
         bool menuOpen{false}; // a game menu is up
+        bool sortBox{false};  // that menu is a list with a Sort box beside it, which these keys go to
     };
+    // Whether an open game window is the Sort box of the list in use ("menu    itmsortw" beside the item list). Not once
+    // the box itself has the cursor: from there the keys go on to the chat log.
+    inline auto SortBoxBeside(std::string_view topMenu, std::string_view window) -> bool
+    {
+        const auto isSort = [](std::string_view name) {
+            while (!name.empty() && (name.back() == ' ' || name.back() == '\0'))
+                name.remove_suffix(1);
+            const auto tail = name.size() < 5 ? std::string_view{} : name.substr(name.size() - 5);
+            return tail == "sortw" || tail == "sort2";
+        };
+        return !topMenu.empty() && !isSort(topMenu) && isSort(window);
+    }
     // The presses that open the expanded log. Not in a menu: a text box there takes the letter F.
     inline auto BlocksLogKey(const LogKeyFacts& f) -> bool { return f.ours && !f.menuOpen; }
     // The keyboard as the game reads it. In a menu too: there these keys move the game's cursor to its own chat log,
-    // which is hidden, and the arrows then scroll that instead of the menu. Typing doesn't come this way.
-    inline auto HoldsLogKeyFromGame(const LogKeyFacts& f) -> bool { return f.ours; }
+    // which is hidden, and the arrows then scroll that instead of the menu. Typing doesn't come this way. A list with a
+    // Sort box is the exception: there they move the cursor to the box, and nothing else does.
+    inline auto HoldsLogKeyFromGame(const LogKeyFacts& f) -> bool { return f.ours && !(f.menuOpen && f.sortBox); }
 
     // The facts around a log key, read by the caller.
     struct LogFacts

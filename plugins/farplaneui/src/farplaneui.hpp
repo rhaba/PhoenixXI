@@ -18,6 +18,7 @@
 #include "emberglow.hpp"
 #include "modeldraw.hpp"
 #include "guard.hpp"
+#include "loginwatch.hpp"
 #include "packetrepeat.hpp"
 #include "railedges.hpp"
 #include "mask.hpp"
@@ -71,6 +72,8 @@ namespace farplaneui
         bool anyReadsBlockedPackets_{false}; // some module opted in to blocked packets (set once in the constructor)
         Context ctx_{};
         TextureCache textures_{};
+        ember::DockTheme chosenTheme_{ember::DockTheme::Ember}; // the player's pick, saved; the hour's theme may show instead
+        bool themeByHour_{false};                               // [layout] themeByHour
         float chatWidth_{0.38f}; // [layout] chat width as a fraction of the screen
 
         bool show_settings_window_{false};
@@ -79,6 +82,8 @@ namespace farplaneui
         bool reported_{false};
         bool active_{false}; // set once the character is logged in (the linkshell gate is off for now)
         double gateCheckedAt_{0};
+        TitleWatch titleWatch_{};
+        bool loggedOut_{false}; // at the title screen after a logout: nothing is drawn until a character is in the world
         bool d3dInit_{false};
         // Direct3DInitialize only stores this. The first BeginScene takes it and creates resources.
         void* volatile pendingDevice_{nullptr};
@@ -185,6 +190,9 @@ namespace farplaneui
     private:
         // The dock's look: its colours, and the texture cache's redirect to the theme's art folder.
         void ApplyDockTheme(ember::DockTheme theme);
+        void ChooseDockTheme(ember::DockTheme theme); // the player's pick: ends the change by the hour
+        void FollowTheHour(void);                     // each frame: the day's or the night's theme by Vana'diel's time, if set
+        auto DayPairText(void) const -> std::string;  // the two themes that takes, for the player
         void HandOffDevice(IDirect3DDevice8* device);
         void LoadAll(void);
         void SaveAll(void);

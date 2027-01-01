@@ -237,12 +237,21 @@ static void FallbackChord()
 // arrows then scroll that and the menu looks dead.
 void HeldFromGame()
 {
+    // The table in docs/adr/0002-log-keys-in-game-menus.md: change both together.
     LogKeyFacts f;
     f.ours = true;
     Check(BlocksLogKey(f) && HoldsLogKeyFromGame(f), "no menu: F to be ours, and kept from the game");
     f.menuOpen = true;
     Check(!BlocksLogKey(f), "a menu up: F not to open the expanded log, nor be lost to a text box");
     Check(HoldsLogKeyFromGame(f), "a menu up: F and numpad + not to move the game's cursor to its hidden log");
+    f.sortBox = SortBoxBeside("menu    bank", "menu    itmsortw");
+    Check(!HoldsLogKeyFromGame(f) && !BlocksLogKey(f), "the item list with its Sort box: F and numpad + to reach the box");
+    f.sortBox = SortBoxBeside("menu    itmsortw", "menu    itmsortw");
+    Check(HoldsLogKeyFromGame(f), "already in the Sort box: F and numpad + not to go on to the hidden log");
+    Check(SortBoxBeside("menu    magic", "menu    mgcsortw"), "another list's Sort box to count");
+    Check(!SortBoxBeside("menu    bank", "menu    inventor"), "a window that isn't a Sort box not to count");
+    Check(!SortBoxBeside("", "menu    itmsortw"), "a Sort box left open with no menu up not to count");
+    f.sortBox = false;
     f.ours = false;
     Check(!BlocksLogKey(f) && !HoldsLogKeyFromGame(f), "typing, a modifier, the taps or the setting off: F to be the game's");
 }

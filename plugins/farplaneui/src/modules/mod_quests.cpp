@@ -768,6 +768,7 @@ namespace farplaneui
                 gui->PushFont(nullptr, px);
                 fontUp = true;
             }
+            const ember::OverWorld world;
             const ImVec2 ts = gui->CalcTextSize("!");
             const float x = std::floor(at.x - ts.x * 0.5f);
             const float y = std::floor(at.y - ts.y - 4.0f * k - bob);
@@ -941,7 +942,7 @@ namespace farplaneui
                     {
                         y += 3 * s;
                         const float bw = std::max(20.0f, textW - 40 * s);
-                        ember::Bar(ctx, gui, ImVec2(textX, y + 1), ImVec2(bw, 6 * s), static_cast<float>(std::min(n - 1, total)) / total, t.ember);
+                        ember::Bar(ctx, gui, ImVec2(textX, y + 1), ImVec2(bw, 6 * s), static_cast<float>(std::min(n - 1, total)) / total, t.progress);
                         char pr[16]{};
                         ::sprintf_s(pr, "%d/%d", std::min(n - 1, total), total);
                         ember::TextRight(gui, px + pad + iw, y + 4 * s - gui->GetTextLineHeight() * 0.5f, t.amber, pr);
@@ -1012,7 +1013,7 @@ namespace farplaneui
             if (q / 1000 != lastLog)
             {
                 lastLog = q / 1000;
-                gui->TextColored(ToVec4(art::amber), "%s", lastLog >= 0 && lastLog < 7 ? kLogNames[lastLog] : "Other");
+                gui->TextColored(ember::Ink(art::amber), "%s", lastLog >= 0 && lastLog < 7 ? kLogNames[lastLog] : "Other");
             }
             gui->PushID(q);
             bool on = tracked_.count(q) != 0;

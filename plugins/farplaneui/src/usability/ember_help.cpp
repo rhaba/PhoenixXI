@@ -1,6 +1,7 @@
 // usability/src/ember_help.cpp — see ember_help.h
 #include "ember_help.h"
 #include "usability/tour_list.hpp"
+#include "tileband.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -111,7 +112,8 @@ void Tour::Draw(Pen* dl, const Input& in) {
     // As much of the list as fits above the dock; a line under it says how many notes are left.
     std::vector<float> rowH; float listH = 0.f, moreH = 0.f;
     for (const Row& r : rows) { rowH.push_back(r.heading ? headH : itemH); listH += rowH.back(); }
-    const float base = std::floor(92 * k + lines.size() * lineH) + showH, gap = rows.empty() ? 0.f : std::floor(4 * k);
+    const float picH = i_ == 0 && t.tourPicture ? std::floor(W / tileband::kPartyAspect) : 0.f;
+    const float base = std::floor(92 * k + lines.size() * lineH) + showH + picH, gap = rows.empty() ? 0.f : std::floor(4 * k);
     float room = std::min(kListRoom * k, in.floorY - 16 * k - base - gap);
     if (listH > room) { moreH = std::floor(20 * k); room -= moreH; }
     const tourlist::View view = tourlist::Fit(rowH, room, (size_t)listTop_);
@@ -128,6 +130,8 @@ void Tour::Draw(Pen* dl, const Input& in) {
     a.x = Clamp(a.x, 8 * k, in.screenW - W - 8 * k); a.y = Clamp(a.y, 8 * k, std::max(8 * k, (hasT ? in.screenH : in.floorY) - H - 8 * k)); a = Floor(a);
     const ImVec2 b(a.x + W, a.y + H); card_a_ = a; card_b_ = b;
     st::DrawGlass(dl, a, b, std::floor(10 * k), true, true, e);
+    if (picH > 0) dl->AddImage(t.tourPicture, ImVec2(a.x + 1, a.y + 1), ImVec2(b.x - 1, a.y + 1 + picH), ImVec2(0, 0), ImVec2(1, 1), st::WithAlpha(IM_COL32_WHITE, e));
+    const float cardTop = a.y + picH;
     if (hasT) {   // pointer
         const ImU32 pc = st::Alloy(0.78f, e);
         if (s.anchor == Step::Anchor::Right && t.tourArrow[2]) { const float cy = std::floor((ta.y + tb.y) * 0.5f); dl->AddImage(t.tourArrow[2], ImVec2(a.x - 9 * k, cy - 8 * k), ImVec2(a.x + 1 * k, cy + 8 * k), ImVec2(0, 0), ImVec2(1, 1), pc); }
@@ -136,9 +140,9 @@ void Tour::Draw(Pen* dl, const Input& in) {
         if (s.anchor == Step::Anchor::Below && t.tourArrow[0]) { const float cx = std::floor((ta.x + tb.x) * 0.5f); dl->AddImage(t.tourArrow[0], ImVec2(cx - 8 * k, a.y - 9 * k), ImVec2(cx + 8 * k, a.y + 1), ImVec2(0, 0), ImVec2(1, 1), pc); }
     }
     const float L = a.x + 16 * k; char n[16]; std::snprintf(n, sizeof n, "%d / %d", i_ + 1, (int)steps.size());
-    st::DrawText(dl, ImVec2(L, a.y + 20 * k), n, fn, 10 * k, st::kEmberHot, "lm");
-    st::DrawText(dl, ImVec2(L, a.y + 42 * k), s.title, fh, 14 * k, st::Alloy(0.82f), "lm", false, 0.09f);
-    float y = a.y + 62 * k; for (auto& l : lines) { st::DrawText(dl, ImVec2(L, y), l.c_str(), f, 11.5f * k, st::RGBA(0xE6, 0xDC, 0xCB), "lm"); y += lineH; }
+    st::DrawText(dl, ImVec2(L, cardTop + 20 * k), n, fn, 10 * k, st::kEmberHot, "lm");
+    st::DrawText(dl, ImVec2(L, cardTop + 42 * k), s.title, fh, 14 * k, st::Alloy(0.82f), "lm", false, 0.09f);
+    float y = cardTop + 62 * k; for (auto& l : lines) { st::DrawText(dl, ImVec2(L, y), l.c_str(), f, 11.5f * k, st::RGBA(0xE6, 0xDC, 0xCB), "lm"); y += lineH; }
     const float listY = y;
     for (size_t i = view.first; i < view.last; ++i) {
         const Row& r = rows[i];

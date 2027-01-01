@@ -81,6 +81,12 @@ namespace farplaneui
     inline constexpr int kThemeCount = static_cast<int>(sizeof(kThemes) / sizeof(kThemes[0]));
     inline constexpr int kDefaultTheme = 2; // Farplane9 (phxui PACK_THEME)
 
+    // The general colours in a light dock theme: menus, tooltips and plain windows in ink on paper.
+    inline constexpr Palette kPaperColours{"Paper", hex(0xfbecd9), hex(0xfbf6ec), hex(0xf1ddc3), hex(0x7c5122, 0.45f), hex(0x7c5122, 0.20f),
+        hex(0x1d1714), hex(0x3a2c22), hex(0x5a3a16), hex(0x6b5138), hex(0x8a7153),
+        hex(0xe2b66c), hex(0xe2b66c, 0.45f), hex(0xedc98a), hex(0x7c5122),
+        hex(0xa83228), hex(0x7c5122), hex(0x3f7a35), true};
+
     inline auto FindTheme(const char* name) -> int
     {
         if (name == nullptr)

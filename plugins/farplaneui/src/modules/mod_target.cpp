@@ -414,7 +414,7 @@ namespace farplaneui
         auto chipW = [&](const char* label) { return label != nullptr ? chipH + gui->CalcTextSize(label).x + t.S(8) : chipH; };
         auto chip  = [&](const ImVec2& p, const std::string& iconFile, const Rgba& col, const Rgba& bg, const char* label, const char* tip) {
             const float w = chipW(label);
-            ember::RoundRect(gui, p, ImVec2(w, chipH), bg, Rgba{col.r, col.g, col.b, 0.67f}, chipH * 0.5f, 1.0f);
+            ember::RoundRect(gui, p, ImVec2(w, chipH), ember::Light() ? t.glass : bg, Rgba{col.r, col.g, col.b, 0.67f}, chipH * 0.5f, 1.0f);
             if (IDirect3DTexture8* ic = ctx.textures->File(iconFile); ic != nullptr)
             {
                 const float is = chipH * 0.72f;
@@ -772,8 +772,11 @@ namespace farplaneui
                 char label[16]{};
                 ::sprintf_s(label, "%d%%", static_cast<int>(ent->GetHPPercent(idx)));
                 gui->PushFont(nullptr, std::max(10.0f, 12.0f * scaleRes));
-                ember::TextCenter(gui, nearPt.x + 1, pp.y + ph + 3, Rgba{0, 0, 0, 0.8f}, label);
-                ember::TextCenter(gui, nearPt.x, pp.y + ph + 2, et.ivory, label);
+                {
+                    const ember::OverWorld world;
+                    ember::TextCenter(gui, nearPt.x + 1, pp.y + ph + 3, Rgba{0, 0, 0, 0.8f}, label);
+                    ember::TextCenter(gui, nearPt.x, pp.y + ph + 2, ember::WorldIvory(), label);
+                }
                 gui->PopFont();
             }
             if (style_ == 1 && mode >= 0 && !plated)
@@ -786,8 +789,11 @@ namespace farplaneui
                 {
                     char label[16]{};
                     ::sprintf_s(label, "%d%%", static_cast<int>(ent->GetHPPercent(idx)));
-                    ember::TextCenter(gui, cap.x + 1, cap.y - 14.0f * scaleRes - gui->GetTextLineHeight() + 1, Rgba{0, 0, 0, 0.8f}, label);
-                    ember::TextCenter(gui, cap.x, cap.y - 14.0f * scaleRes - gui->GetTextLineHeight(), et.ivory, label);
+                    {
+                        const ember::OverWorld world;
+                        ember::TextCenter(gui, cap.x + 1, cap.y - 14.0f * scaleRes - gui->GetTextLineHeight() + 1, Rgba{0, 0, 0, 0.8f}, label);
+                        ember::TextCenter(gui, cap.x, cap.y - 14.0f * scaleRes - gui->GetTextLineHeight(), ember::WorldIvory(), label);
+                    }
                 }
                 // Distance pill past the tick on the left side, unless the name pill (ring info) carries it.
                 ImVec2 tick{};
@@ -807,8 +813,11 @@ namespace farplaneui
             {
                 gui->PushFont(nullptr, std::max(10.0f, 12.0f * scaleRes));
                 const float ly = showInfo ? infoBottom_ + 6.0f * scaleRes : nearPt.y + (style_ == 0 && bar_ ? 44.0f : 20.0f) * scaleRes;
-                ember::TextCenter(gui, nearPt.x + 1, ly + 1, Rgba{0, 0, 0, 0.8f}, pulseLabel_.c_str());
-                ember::TextCenter(gui, nearPt.x, ly, et.ivory, pulseLabel_.c_str());
+                {
+                    const ember::OverWorld world;
+                    ember::TextCenter(gui, nearPt.x + 1, ly + 1, Rgba{0, 0, 0, 0.8f}, pulseLabel_.c_str());
+                    ember::TextCenter(gui, nearPt.x, ly, ember::WorldIvory(), pulseLabel_.c_str());
+                }
                 gui->PopFont();
             }
             if (bar_ && style_ == 2 && !plated)

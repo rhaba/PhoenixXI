@@ -56,14 +56,14 @@ namespace farplaneui
                 ::sprintf_s(num, "%u", count);
                 const ImVec2 ts = gui->CalcTextSize(num);
                 gui->SetCursorScreenPos(ImVec2(std::round(pos.x + cell - 2 - ts.x), std::round(pos.y + cell - 1 - ts.y)));
-                gui->TextColored(ImVec4(0.96f, 0.95f, 0.9f, 1.0f), "%s", num);
+                gui->TextColored(ember::Ink(ImVec4(0.96f, 0.95f, 0.9f, 1.0f)), "%s", num);
             }
         }
 
         void Header(Context& ctx, host::Gui* gui, const char* title, bool& show)
         {
             cfg::PushFont(gui, cfg::Font::Title, 15.0f);
-            gui->TextColored(ToVec4(art::amber), "%s", title);
+            gui->TextColored(ember::Ink(art::amber), "%s", title);
             cfg::PopFont(gui);
             gui->SameLine(std::max(0.0f, gui->GetWindowWidth() - 34.0f));
             if (gui->SmallButton("x"))
@@ -477,7 +477,7 @@ namespace farplaneui
         gui->Text("Drop %ux %s?", dropCount_, item->Name[0] != nullptr ? item->Name[0] : "?");
         if (precious)
         {
-            gui->TextColored(ToVec4(ctx.palette->danger), "Rare/Ex: you can't buy or trade for it again.");
+            gui->TextColored(ember::Ink(ctx.palette->danger), "Rare/Ex: you can't buy or trade for it again.");
             gui->Checkbox("I understand it's gone for good", &dropRareAck_);
         }
         const bool ready = !precious || dropRareAck_;

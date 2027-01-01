@@ -82,9 +82,22 @@ void Anchored(host::Gui* gui, ImFont* font, float px, const ImVec2& pos, const c
     else if (v == 's')
         y -= sz.y;
     if (shadow)
-        ember::Text(gui, ImVec2(x, y + 0.8f), ToRgba(RGBA(0, 0, 0, 210)), text);
+        ember::Text(gui, ImVec2(x, y + 0.8f), ember::TextShadow(), text);
     ember::Text(gui, ImVec2(x, y), ToRgba(col), text);
     gui->PopFont();
+}
+
+// The HP bar's fill. A theme with its own colours for it changes at half too, where the percentage does.
+auto HpFill(float frac) -> ImU32
+{
+    const Theme& t = ember::T();
+    const auto pick = [](const Rgba& c) {
+        const auto ch = [](float v) { return static_cast<int>(v * 255.0f + 0.5f); };
+        return IM_COL32(ch(c.r), ch(c.g), ch(c.b), ch(c.a));
+    };
+    if (frac < 0.30f)
+        return t.hpLow.a > 0.0f ? pick(t.hpLow) : kDanger;
+    return frac <= hptext::kSteps[1] && t.hpMid.a > 0.0f ? pick(t.hpMid) : kHp;
 }
 
 // The HP gauge's marks: short strokes up from the bar's lower edge. Left out where the bar is too narrow for them to
@@ -344,7 +357,7 @@ PartyRowGeom DrawPartyRow(host::Gui* gui, ImVec2 rowA, ImVec2 rowB, const PartyM
 
     const PartyResource& res = m.res;
     const float hpF          = res.hpMax > 0 ? static_cast<float>(res.hp) / static_cast<float>(res.hpMax) : 0.0f;
-    Bar(gui, ImVec2(g.barX, g.hpY0), ImVec2(g.barW, g.hpY1 - g.hpY0), hpF, hpF >= 0.30f ? kHp : kDanger, id++);
+    Bar(gui, ImVec2(g.barX, g.hpY0), ImVec2(g.barW, g.hpY1 - g.hpY0), hpF, HpFill(hpF), id++);
     char hp[16]{};
     char pct[8]{};
     Fmt(hp, 16, res.hp);

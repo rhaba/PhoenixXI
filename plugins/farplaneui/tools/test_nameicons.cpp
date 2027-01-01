@@ -37,12 +37,16 @@ int main()
     check(ni::ShellRgb(0x00DFCF2F) == 0x2FCFDF, "the linkshell's colour, red and blue the right way round");
     check(ni::ShellRgb(0xFF0000FF) == 0xFF0000, "without what is above the colour");
 
-    for (int c = ni::kFirst; c <= ni::kLast; ++c)
+    for (int c = 0x8E; c <= 0xB1; ++c)
         check(ni::Of(static_cast<uint8_t>(c)) != nullptr, "every icon of the game's shows something: " + std::to_string(c));
     for (const int c : {0x41, 0x80, 0x8D, 0xB2, 0xD0, 0xFF})
         check(ni::Of(static_cast<uint8_t>(c)) == nullptr, "not an icon: " + std::to_string(c));
     for (const ni::Icon& i : ni::kIcons)
+    {
         check(ni::Of(i.code) == &i, "one line per icon: " + std::to_string(i.code));
+        check(i.sheet >= 0 && i.sheet < 32, "a place in the game's picture: " + std::to_string(i.code));
+    }
+    check(ni::Of(ni::kPearl)->shape == ni::Shape::Pearl, "the pearl is one");
 
     // Each shape fills a fair part of its box, never the corners, and no two are alike.
     constexpr int kGrid = 32;

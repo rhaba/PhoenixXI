@@ -3,6 +3,46 @@
 What changed in each version, newest first. The installer and the farplane.org guide show the current version's
 section under "What's new", and the tour's first card lists its headlines.
 
+## 3.40
+
+### Added
+
+- **Two dock themes with Farplane's own artwork: Flower field and Moonlit lake.** The landscape from Farplane's website
+  rises out of the top of the dock, behind a thread of light, with the emblem beside the compass and a burning ring around the
+  minimap. Flower field is dusk, in gold and orange. Moonlit lake is after dark, in teal. The party's own panel has the moon
+  over the lake. HP bars turn amber at half and red when low, with marks at each quarter. Settings > Theme & Layout > Dock
+  theme, or `/fpui theme flowerfield` and `/fpui theme moonlitlake`. The painting and the ring each have a switch there.
+- **A dock theme that changes with Vana'diel's time.** Flower field by day, from 6:00, and Moonlit lake from 18:00. Off by default:
+  Settings > Theme & Layout > Change with Vana'diel time, or `/fpui theme daynight`. Picking any theme turns it off.
+
+### Changed
+
+- **The icons beside a name are the game's own.** Linkshell pearl, away, looking for a party, bazaar, new adventurer, mentor,
+  GM, level sync and the rest. FarplaneUI reads them from your game files, brightens them a little and colours the pearl as the
+  game does. Our own stand in if the file can't be read.
+- **The chat's text follows the UI scale.** `/fpui scale 1.2` enlarged the dock around it and left the text as it was. The
+  chat's own scale, `/fpui scale chat 1.2`, is now for its text, tabs and typing line; drag its corners to size the panel.
+
+### Fixed
+
+- **F and numpad + reach the Sort box from your item list again.** 3.39 kept both keys from every game menu, so that they
+  wouldn't move the cursor to the hidden chat log.
+- **FarplaneUI leaves the screen when you log out.** On Ashita its panels stayed over the title screen, with the last
+  character's map and bars, and covered part of its menu. They come back as the next character enters the world.
+- **Each character keeps their own layout when you switch without closing the game.** On Ashita the second one got the
+  first one's, and moving a panel then changed the first one's saved layout.
+- **The arrows, Enter and Escape are the game's while FarplaneUI is out of sight.** With the tour or the panel editor open,
+  it kept them in cutscenes and at the title screen, so the game's menu didn't answer and the tour went on unseen.
+- **The dock makes room for a panel you make larger.** `/fpui scale minimap 1.25` drew the map over the DPS meter, and the
+  equipment and the DPS meter came out of the dock altogether. The dock now grows upward for its largest panel, the chat
+  gives up the width, and a scale there is no room for says how large the panel is shown.
+- **A panel you moved and made larger stays on the screen.** It grew to the right and down only, past the screen's edge. It now
+  moves back from the edge, and returns to its place at a smaller scale.
+- **A larger UI's bars stay off the compass.** At `/fpui scale 1.5` the target bar covered part of the compass and cut the
+  clock strip short in the Ember and Panels layouts. The bars over the dock are now narrowed to fit, as in Modern.
+- **The chat stays at its newest line when its size changes.** Scaling the interface or the chat left the log a few lines
+  up, where it stopped following new ones.
+
 ## 3.39
 
 ### Added

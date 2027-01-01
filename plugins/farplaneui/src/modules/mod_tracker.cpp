@@ -1661,11 +1661,11 @@ namespace farplaneui
                             const Rgba nameC = row.legendary ? t.amber : t.ivory;
                             gui->TableNextRow();
                             gui->TableNextColumn();
-                            gui->TextColored(v4(nameC), "%s", row.name != nullptr ? row.name : "-");
+                            gui->TextColored(ember::Ink(v4(nameC)), "%s", row.name != nullptr ? row.name : "-");
                             gui->TableNextColumn();
-                            gui->TextColored(v4(t.muted), "%s", skill);
+                            gui->TextColored(ember::Ink(v4(t.muted)), "%s", skill);
                             gui->TableNextColumn();
-                            gui->TextColored(v4(t.ivory), "%s", odds);
+                            gui->TextColored(ember::Ink(v4(t.ivory)), "%s", odds);
                         }
                         gui->EndTable();
                     }
@@ -1700,7 +1700,7 @@ namespace farplaneui
             };
             auto wrap = [&](const Rgba& color, const char* text) {
                 gui->SetCursorScreenPos(ImVec2(px + pad, y));
-                gui->PushStyleColor(ImGuiCol_Text, ImVec4(color.r, color.g, color.b, color.a));
+                gui->PushStyleColor(ImGuiCol_Text, ember::Ink(color));
                 gui->PushTextWrapPos(gui->GetCursorPos().x + iw);
                 gui->TextUnformatted(text);
                 gui->PopTextWrapPos();
@@ -1756,11 +1756,11 @@ namespace farplaneui
                                     ::sprintf_s(odds, "%s", row.note != nullptr ? row.note : "-");
                                 gui->TableNextRow();
                                 gui->TableNextColumn();
-                                gui->TextColored(ImVec4((row.legendary ? t.amber : t.ivory).r, (row.legendary ? t.amber : t.ivory).g, (row.legendary ? t.amber : t.ivory).b, (row.legendary ? t.amber : t.ivory).a), "%s", row.name);
+                                gui->TextColored(ember::Ink(ImVec4((row.legendary ? t.amber : t.ivory).r, (row.legendary ? t.amber : t.ivory).g, (row.legendary ? t.amber : t.ivory).b, (row.legendary ? t.amber : t.ivory).a)), "%s", row.name);
                                 gui->TableNextColumn();
-                                gui->TextColored(ImVec4(t.muted.r, t.muted.g, t.muted.b, t.muted.a), "%s", skill);
+                                gui->TextColored(ember::Ink(ImVec4(t.muted.r, t.muted.g, t.muted.b, t.muted.a)), "%s", skill);
                                 gui->TableNextColumn();
-                                gui->TextColored(ImVec4(t.ivory.r, t.ivory.g, t.ivory.b, t.ivory.a), "%s", odds);
+                                gui->TextColored(ember::Ink(ImVec4(t.ivory.r, t.ivory.g, t.ivory.b, t.ivory.a)), "%s", odds);
                             }
                             gui->EndTable();
                         }
@@ -1972,11 +1972,11 @@ namespace farplaneui
                                 const Rgba col = row.chance >= 0.5 ? t.ok : row.chance >= 0.2 ? t.ivory : t.muted;
                                 gui->TableNextRow();
                                 gui->TableNextColumn();
-                                gui->TextColored(ImVec4((row.legendary ? t.amber : t.ivory).r, (row.legendary ? t.amber : t.ivory).g, (row.legendary ? t.amber : t.ivory).b, (row.legendary ? t.amber : t.ivory).a), "%s", row.name);
+                                gui->TextColored(ember::Ink(ImVec4((row.legendary ? t.amber : t.ivory).r, (row.legendary ? t.amber : t.ivory).g, (row.legendary ? t.amber : t.ivory).b, (row.legendary ? t.amber : t.ivory).a)), "%s", row.name);
                                 gui->TableNextColumn();
-                                gui->TextColored(ImVec4(t.muted.r, t.muted.g, t.muted.b, t.muted.a), "%s", lvl);
+                                gui->TextColored(ember::Ink(ImVec4(t.muted.r, t.muted.g, t.muted.b, t.muted.a)), "%s", lvl);
                                 gui->TableNextColumn();
-                                gui->TextColored(ImVec4(col.r, col.g, col.b, col.a), "%s", pct);
+                                gui->TextColored(ember::Ink(ImVec4(col.r, col.g, col.b, col.a)), "%s", pct);
                             }
                             gui->EndTable();
                         }
@@ -2300,7 +2300,7 @@ namespace farplaneui
                             }
                         }
                         else
-                            ember::Bar(ctx, gui, ImVec2(px + pad, y), ImVec2(iw, bh), frac, value >= cap ? t.bad : t.ember);
+                            ember::Bar(ctx, gui, ImVec2(px + pad, y), ImVec2(iw, bh), frac, value >= cap ? t.bad : t.progress);
                         y += bh + std::floor(4.0f * s);
                         char reset[64]{};
                         ::sprintf_s(reset, "Midnight JST  ·  %s", when);

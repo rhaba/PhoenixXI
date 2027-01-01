@@ -589,13 +589,16 @@ namespace farplaneui
             {
                 const nameicons::Icon& icon = *asked.icons[k];
                 const bool pearl            = icon.shape == nameicons::Shape::Pearl;
-                const PlateText::Image* s   = pearl ? text_.GetPearl(nameicons::ShellRgb(p.asked->iconColor), frame) : text_.GetShape(icon.shape);
+                const PlateText::Image* s   = pearl ? text_.GetPearl(nameicons::ShellRgb(p.asked->iconColor), frame) : text_.GetGameIcon(icon.sheet);
+                const bool whole            = pearl || s != nullptr; // in its own colours, with nothing to write on it
+                if (!whole)
+                    s = text_.GetShape(icon.shape);
                 if (s == nullptr)
                     continue;
                 const float iy  = std::floor(ny + (nameH - iconH) * 0.5f);
-                const Rgba tint = pearl ? Rgba{1, 1, 1, nameColor.a} : ToRgba(icon.rgb, nameColor.a);
+                const Rgba tint = whole ? Rgba{1, 1, 1, nameColor.a} : ToRgba(icon.rgb, nameColor.a);
                 quad(s->tex, ix, iy, iconH, iconH, s->u1, s->v1, tint);
-                if (const PlateText::Image* g = text_.Get(PlateText::Face::Name, icon.glyph, frame); g != nullptr)
+                if (const PlateText::Image* g = whole ? nullptr : text_.Get(PlateText::Face::Name, icon.glyph, frame); g != nullptr)
                 {
                     const float fit = std::min(iconH * 0.95f / g->h, iconH * 0.95f / g->w);
                     const float gw = g->w * fit, gh = g->h * fit;

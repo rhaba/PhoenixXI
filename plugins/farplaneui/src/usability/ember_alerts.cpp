@@ -117,7 +117,7 @@ void Center::Draw(Pen* dl, const Input& in) {
     // queue count chip (right) doubles as the close area
     closeA_ = ImVec2(b_.x - 44 * k, y + h * 0.5f - 10 * k); closeB_ = ImVec2(b_.x - 14 * k, y + h * 0.5f + 10 * k);
     if (queued) {
-        dl->AddRectFilled(closeA_, closeB_, st::RGBA(14, 16, 32, (unsigned)(235 * alpha)), 10 * k); dl->AddRect(closeA_, closeB_, st::Alloy(0.7f, 0.7f * alpha), 10 * k);
+        dl->AddRectFilled(closeA_, closeB_, st::Ground(st::RGBA(14, 16, 32, (unsigned)(235 * alpha))), 10 * k); dl->AddRect(closeA_, closeB_, st::Alloy(0.7f, 0.7f * alpha), 10 * k);
         char q[8]; std::snprintf(q, sizeof q, "+%d", queued); st::DrawText(dl, ImVec2((closeA_.x + closeB_.x) * 0.5f, (closeA_.y + closeB_.y) * 0.5f), q, fn, 10 * k, st::Alloy(0.9f, alpha), "mm");
     } else if (hover_) DrawIcon(dl, UIcon::Close, ImVec2(closeB_.x - 14 * k, closeA_.y + 3 * k), std::floor(14 * k), st::Alloy(0.7f, alpha));
     // time-left hairline
@@ -131,7 +131,7 @@ void Center::Draw(Pen* dl, const Input& in) {
             if (n++ >= 2) break;
             const std::string s = qa.title + (qa.sub.empty() ? "" : "  .  " + qa.sub);
             const float pw = std::floor(st::MeasureText(st::BodyFont(true), 10 * k, s.c_str()).x + 44 * k), ph = std::floor(22 * k), px = std::floor(in.screenW * 0.5f - pw * 0.5f);
-            dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + ph), st::RGBA(14, 16, 32, (unsigned)(200 * alpha)), ph * 0.5f);
+            dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + ph), st::Ground(st::RGBA(14, 16, 32, (unsigned)(200 * alpha))), ph * 0.5f);
             dl->AddRect(ImVec2(px, py), ImVec2(px + pw, py + ph), st::WithAlpha(PrioCol(qa.prio), 0.55f * alpha), ph * 0.5f);
             if (ImTextureID ic = t.alertIcon[IconIndex(qa.cat)]) dl->AddImage(ic, ImVec2(px + 9 * k, py + 4 * k), ImVec2(px + 23 * k, py + 18 * k), ImVec2(0, 0), ImVec2(1, 1), st::WithAlpha(PrioCol(qa.prio), alpha));
             st::DrawText(dl, ImVec2(px + 28 * k, py + ph * 0.5f), s.c_str(), st::BodyFont(true), 10 * k, st::WithAlpha(st::kMuted, alpha), "lm");

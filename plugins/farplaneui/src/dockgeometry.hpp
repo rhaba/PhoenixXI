@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace farplaneui::ember::dockgeo
 {
@@ -20,6 +21,16 @@ namespace farplaneui::ember::dockgeo
         while (wanted > 1.0f && !fits(wanted))
             wanted = std::max(1.0f, wanted - kStep);
         return wanted;
+    }
+
+    // How much the bars in the centred row over the dock are narrowed, so that a larger UI's row starts no further left than
+    // `clearX`, where the compass and its ribbon end, or than the row does at scale 1 (`plainW` wide), whichever is further
+    // left. `gaps` is the room between the bars, which they keep. Never less than `minFit`.
+    inline auto CentredRowFit(float bars, float gaps, float plainW, float screenW, float clearX, float minFit) -> float
+    {
+        const float start = std::min(clearX, (screenW - plainW) * 0.5f);
+        const float room  = screenW - 2.0f * start - gaps;
+        return bars <= room || bars <= 0.0f ? 1.0f : std::max(minFit, room / bars);
     }
 
     // A party frame grows upward as members join, so one the player placed keeps its bottom edge. y and h are the place, in
@@ -115,6 +126,65 @@ namespace farplaneui::ember::dockgeo
         r.x = std::round(place.x * k);
         r.y = std::round(place.y * k);
         r.w = std::max(1.0f, std::round(place.w * k * sizeMul));
+        return r;
+    }
+
+    // Where a picture goes in a panel's frame under its rows, which end at `rowsEnd`: along the bottom, inside a border of
+    // `edge`, up to `most` tall. Empty when less than `least` is free: a full party has no picture.
+    template <typename Rect>
+    auto UnderRows(const Rect& frame, float rowsEnd, float edge, float gap, float most, float least) -> Rect
+    {
+        const float end = frame.y + frame.h - edge, h = std::min(most, end - std::max(frame.y + edge, rowsEnd) - gap);
+        return h < least || frame.w <= 2 * edge ? Rect{} : Rect{frame.x + edge, end - h, frame.w - 2 * edge, h};
+    }
+
+    // Where a square picture stands in the strip `in` and touches nothing in `taken` (empty ones don't count): as far left as
+    // it can, then as low. It is `size` big, or smaller where only that fits; no width when not even `least` does.
+    template <typename Rect, size_t N>
+    auto ClearSpot(const Rect& in, float size, float least, float gap, const Rect (&taken)[N]) -> Rect
+    {
+        const auto there = [](const Rect& t) { return t.w > 0.0f && t.h > 0.0f; };
+        for (float d = size; d >= least; d -= std::max(1.0f, size / 24.0f))
+        {
+            const float floorY = in.y + in.h - d;
+            Rect best{};
+            const auto attempt = [&](float x, float y) {
+                if (x < in.x || x + d > in.x + in.w || y < in.y || y > floorY)
+                    return;
+                for (const Rect& t : taken)
+                    if (there(t) && x < t.x + t.w + gap && x + d + gap > t.x && y < t.y + t.h + gap && y + d + gap > t.y)
+                        return;
+                if (best.w <= 0.0f || x < best.x || (x == best.x && y > best.y))
+                    best = Rect{x, y, d, d};
+            };
+            const auto column = [&](float x) {
+                attempt(x, floorY);
+                for (const Rect& t : taken)
+                    if (there(t))
+                        attempt(x, t.y - gap - d);
+            };
+            column(in.x);
+            for (const Rect& t : taken)
+                if (there(t))
+                    column(t.x + t.w + gap);
+            if (best.w > 0.0f)
+                return best;
+        }
+        return Rect{};
+    }
+
+    // A scale enlarges a panel to the right and down from its place. Where that would take it off the screen, it moves back
+    // to `inset` from the edge, or to where it ended at scale 1 (`plainW` by `plainH`) when that is further out: the player
+    // put it there. The saved place stays, so a smaller scale puts it back.
+    template <typename Rect>
+    auto KeepOnScreen(Rect r, float plainW, float plainH, float screenW, float screenH, float inset) -> Rect
+    {
+        const auto back = [inset](float at, float size, float plain, float screen) {
+            const float over = at + size - std::max(screen - inset, at + plain);
+            return at - std::clamp(over, 0.0f, std::max(0.0f, at)); // no further than the left or top edge
+        };
+        r.x = back(r.x, r.w, plainW, screenW);
+        r.y = back(r.y, r.h, plainH, screenH);
         return r;
     }
 } // namespace farplaneui::ember::dockgeo

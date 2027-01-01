@@ -29,6 +29,7 @@ enum Flags : uint32_t {
     kNoScale   = 1u << 5,   // per-panel scale not offered (e.g. the dock band itself)
     kNoSwap    = 1u << 6,   // a dock panel that does not swap: the party in its own frame is not the dock's height
     kLiveDefault = 1u << 7, // its default is where the layout puts it each frame (host::LivePanel): saved with .moved
+    kScalesInside = 1u << 9, // its scale is for what is in it (the chat's text): its box is the size the player gives it
     kHidden    = 1u << 8,   // not on the screen in this layout: the editor leaves it out
 };
 
@@ -70,7 +71,8 @@ public:
 
     void Reset(const std::string& id);                 // back to PanelSpec::def
     void ResetAll();
-    bool Moved(const std::string& id) const;           // anywhere but its default place, size, scale or dock order
+    // Anywhere but its default place, size or dock order. A dock panel's scale is not a move: the dock makes room for it.
+    bool Moved(const std::string& id) const;
 
     // Keys: layout.<id>.x / .y / .w / .h / .scale / .collapsed / .dock / .moved
     // A dock panel's default changes with the party and the theme, so one that was not moved is saved as .moved=0 and loads

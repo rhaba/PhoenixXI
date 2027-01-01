@@ -2,6 +2,7 @@
  * Farplane UI - nameplate text as textures (see platetext.hpp).
  */
 #include "platetext.hpp"
+#include "gamecode.hpp"
 #include "lockbits.hpp"
 #include "pearlart.hpp"
 #include "theme.hpp"
@@ -10,6 +11,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <system_error>
 #include <vector>
 
 namespace farplaneui
@@ -74,6 +78,35 @@ namespace farplaneui
             }
             return left;
         }
+
+        constexpr uintmax_t kMostDat = 64u << 20; // the file is under 4 MB; a texture pack's may be larger
+
+        // The game's own name icons, from the data beside its FFXiMain.dll. Size 0 for what can't be read.
+        auto ReadGameIcons(void) -> std::array<gameicons::Icon, gameicons::kIcons>
+        {
+            const gamecode::Image game = gamecode::Game();
+            if (!game)
+                return {};
+            wchar_t path[MAX_PATH]{};
+            const DWORD n = ::GetModuleFileNameW(reinterpret_cast<HMODULE>(game.base), path, MAX_PATH);
+            if (n == 0 || n >= MAX_PATH)
+                return {};
+            const auto file = std::filesystem::path(path).parent_path() / gameicons::kFile;
+            std::error_code none;
+            const auto size = std::filesystem::file_size(file, none);
+            if (none || size > kMostDat)
+                return {};
+            std::vector<uint8_t> dat(static_cast<size_t>(size));
+            std::ifstream in(file, std::ios::binary);
+            if (!in.read(reinterpret_cast<char*>(dat.data()), static_cast<std::streamsize>(dat.size())))
+                return {};
+            const auto from = gameicons::From(dat, gameicons::kNameIcons);
+            std::array<gameicons::Icon, gameicons::kIcons> icons;
+            for (int i = 0; i < gameicons::kIcons; ++i)
+                if (const auto icon = gameicons::Find(from, gameicons::kNameIcons, i))
+                    icons[static_cast<size_t>(i)] = gameicons::Trim(*icon);
+            return icons;
+        }
     } // namespace
 
     void PlateText::Initialize(IDirect3DDevice8* device, const std::string& resourceDir)
@@ -102,6 +135,12 @@ namespace farplaneui
             if (img.tex != nullptr)
                 img.tex->Release();
         pearls_.clear();
+        for (Image& img : gameImages_)
+        {
+            if (img.tex != nullptr)
+                img.tex->Release();
+            img = {};
+        }
         for (HFONT* f : {&nameFont_, &levelFont_, &classicFont_})
             if (*f != nullptr)
             {
@@ -327,6 +366,29 @@ namespace farplaneui
         return img;
     }
 
+    auto PlateText::GameIcon(int sheet) -> const gameicons::Icon&
+    {
+        if (!gameIconsRead_)
+        {
+            gameIconsRead_ = true;
+            gameIcons_     = ReadGameIcons();
+        }
+        return gameIcons_[static_cast<size_t>(sheet)];
+    }
+
+    auto PlateText::GetGameIcon(int sheet) -> const Image*
+    {
+        if (device_ == nullptr || sheet < 0 || sheet >= gameicons::kIcons)
+            return nullptr;
+        Image& img = gameImages_[static_cast<size_t>(sheet)];
+        if (const gameicons::Icon& icon = GameIcon(sheet); img.tex == nullptr && icon.size > 0)
+            img = Upload(icon.size, icon.size, [&icon](int x, int y) {
+                const uint8_t* p = icon.At(x, y);
+                return Rgba{gameicons::Bright(p[0]), gameicons::Bright(p[1]), gameicons::Bright(p[2]), static_cast<float>(p[3]) / 255.0f};
+            });
+        return img.tex != nullptr ? &img : nullptr;
+    }
+
     auto PlateText::GetPearl(uint32_t rgb, uint32_t frame) -> const Image*
     {
         if (device_ == nullptr)
@@ -336,7 +398,13 @@ namespace farplaneui
         {
             if (!MayBuild(frame))
                 return nullptr;
+            const gameicons::Icon& game = GameIcon(nameicons::Of(nameicons::kPearl)->sheet);
             it = pearls_.emplace(rgb, Timed([&] {
+                if (game.size > 0)
+                    return Upload(game.size, game.size, [&game, rgb](int x, int y) {
+                        const uint8_t* p = game.At(x, y);
+                        return Rgba{gameicons::Tint(p[0], rgb, 0), gameicons::Tint(p[1], rgb, 1), gameicons::Tint(p[2], rgb, 2), static_cast<float>(p[3]) / 255.0f};
+                    });
                 return Upload(kPearlPx, kPearlPx, [rgb](int x, int y) {
                     const pearlart::Color c = pearlart::Pixel(x, y, kPearlPx, rgb);
                     return Rgba{c.r, c.g, c.b, c.a};

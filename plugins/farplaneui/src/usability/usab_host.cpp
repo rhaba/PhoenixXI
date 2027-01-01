@@ -21,7 +21,7 @@
 namespace farplaneui::ember::usab::usab_ashita {
 void Install(IAshitaCore* core, Usability* u);
 void Uninstall(IAshitaCore* core);
-void Frame(IAshitaCore* core, Input& in, profiles::Context& ctx);
+void Frame(IAshitaCore* core, Input& in, profiles::Context& ctx, bool drawn);
 void OnIncomingPacket(const packets::Packet& in, double now, profiles::Context& ctx);
 }
 
@@ -43,6 +43,9 @@ std::optional<farplaneui::ember::arrange::Arrangement> gArrange; // asked for, d
 std::string gArrangeNote;
 int gTexTries = 0;
 Input gIn;
+bool gScaleAsked = false;             // /fpui scale was typed: say what does not fit
+std::vector<std::string> gScaleNotes; // and that, a line a frame
+bool gArrangeRemembered = false;      // a starting arrangement's Undo already has the places from before
 profiles::Context gCtx;
 
 void SplitKey(const char* dotted, std::string& section, std::string& key)
@@ -156,7 +159,10 @@ void Restock(Context& ctx)
             continue;
         const bool moved     = layout.Moved(id); // from the last stock place, so before it changes
         edit::PanelSpec next = *spec;
-        next.def             = RectL{r->x / scale, r->y / scale, r->w / size, r->h / size};
+        // Saved without the panel's own scale too, which the dock has in the rect. The chat's is not in its box.
+        const bool boxed     = !moved && (spec->flags & edit::kScalesInside) == 0;
+        const float own      = size * (boxed ? layout.PanelScale(id) : 1.0f);
+        next.def             = RectL{r->x / scale, r->y / scale, r->w / own, r->h / own};
         if (std::strcmp(id, "party") == 0)
         {
             // In its own frame the party is as tall as its rows, down to one, and no wider than it needs. In the dock it keeps six.
@@ -169,7 +175,6 @@ void Restock(Context& ctx)
             continue;
         edit::Placement& place = layout.Get(id);
         place.r                = next.def;
-        place.scale            = 1.0f;
         place.dockIndex        = next.dockIndex;
     }
 }
@@ -200,14 +205,16 @@ void Seed(Context& ctx)
     U().StartDock(gSeededDock);
 }
 
-void WritePx(const edit::Layout& layout, const char* id, Rect& dst, float k, float sizeMul)
+// Where a panel is drawn: its place at its scale and the UI's, kept on the screen.
+auto PlacedPx(const edit::Layout& layout, const char* id, float k, float sizeMul, float screenW, float screenH) -> Rect
 {
     const ImVec2 a = layout.PxMin(id, k);
     const ImVec2 b = layout.PxMax(id, k, sizeMul);
-    dst.x = a.x;
-    dst.y = a.y;
-    dst.w = std::max(1.0f, b.x - a.x);
-    dst.h = std::max(1.0f, b.y - a.y);
+    const edit::PanelSpec* spec = layout.Spec(id);
+    const bool inside           = spec != nullptr && (spec->flags & edit::kScalesInside) != 0;
+    const float grown           = sizeMul * (inside ? 1.0f : layout.PanelScale(id));
+    const Rect r{a.x, a.y, std::max(1.0f, b.x - a.x), std::max(1.0f, b.y - a.y)};
+    return dockgeo::KeepOnScreen(r, r.w / grown, r.h / grown, screenW, screenH, EdgeInset(k));
 }
 
 // The party in its own frame, where the player put it: as tall as its rows, growing upward from the bottom edge they gave it.
@@ -231,6 +238,7 @@ void PushPartyFrame(Context& ctx, float k, float sizeMul)
     to.w = std::floor(place.r.w * k * sizeMul * place.scale);
     to.h = rows * L.partyRowH;
     to.y = bottom - to.h;
+    to.x = dockgeo::KeepOnScreen(to, place.r.w * k, to.h, L.screenW, L.screenH, EdgeInset(k)).x; // it grows upward, so only sideways
     const auto& theme = ember::T();
     dockgeo::MoveParty(L.party, L.partyFrame, L.buffLane, to, theme.mockupRows ? theme.S(modern::tabRise) : 0.0f);
     // The dock ends short of the frame, as it does of the stock one, or a frame moved over its end covers the equipment.
@@ -244,6 +252,42 @@ void PushPartyFrame(Context& ctx, float k, float sizeMul)
         L.equip.x += shift;
     if (!layout.Moved("dock_dmg"))
         L.dps.w = std::max(1.0f, L.equip.x - G - L.dps.x), L.inventory.w = L.dps.w;
+}
+
+// Says so when a scale the player just asked for is more than there is room for.
+void NoteScales(const Context& ctx)
+{
+    if (!std::exchange(gScaleAsked, false) || !ember::On())
+        return;
+    const auto note = [](const char* what, float asked, float fits) {
+        if (asked - fits < 0.01f)
+            return;
+        char b[128];
+        std::snprintf(b, sizeof b, "FarplaneUI: %s %.2fx does not fit beside the rest of the dock. Shown at %.2fx.", what, asked, fits);
+        gScaleNotes.emplace_back(b);
+    };
+    note("UI", access::UiScale(), ctx.layout.dockUi);
+    const dockarrange::Scales asked = DockScales(), &fits = ctx.layout.dockScales;
+    note("minimap", asked.minimap, fits.minimap);
+    note("dock_dmg", asked.dps, fits.dps);
+    note("party", asked.party, fits.party);
+    note("gear", asked.gear, fits.gear);
+}
+
+// A starting arrangement is of panels at scale 1. True once they are: the dock's places are for the scales of the frame before.
+auto UnscaleForArrange() -> bool
+{
+    edit::Layout& layout = U().layout;
+    bool plain           = true;
+    for (const char* id : {"chat", "minimap", "dock_dmg", "party", "gear"})
+        plain = plain && std::fabs(layout.PanelScale(id) - 1.0f) < 0.001f;
+    if (plain)
+        return true;
+    U().editor.Remember();
+    for (const char* id : {"chat", "minimap", "dock_dmg", "party", "gear"})
+        layout.Get(id).scale = 1.0f;
+    gArrangeRemembered = true;
+    return false;
 }
 
 // The panels to a starting arrangement, from where the layout has them this frame (before Push moves any): those are the
@@ -267,7 +311,8 @@ void ApplyArrangement(Context& ctx, arrange::Arrangement a)
         return;
     }
     edit::Layout& layout = U().layout;
-    U().editor.Remember();
+    if (!std::exchange(gArrangeRemembered, false))
+        U().editor.Remember();
     const float k = L.screenH / 1080.0f;
     const std::pair<const char*, const Rect*> panels[] = {{"chat", &p.chat}, {"minimap", &p.map}, {"dock_dmg", &p.dps}, {"party", &p.party}, {"gear", &p.gear}};
     for (const auto& [id, r] : panels)
@@ -291,12 +336,15 @@ void Push(Context& ctx)
     // The dock's rects have the UI scale in them, so a panel nobody moved is in place. The old mask layout's do not.
     const bool writeAll = !ember::On() && (editing || std::fabs(sizeMul - 1.0f) > 0.001f);
     auto apply = [&](const char* id, Rect& dst) -> bool {
-        if (layout.Spec(id) == nullptr || (!writeAll && !layout.Moved(id)))
+        // The old mask layout knows no panel's scale, either.
+        const bool scaled = !ember::On() && std::fabs(layout.PanelScale(id) - 1.0f) > 0.001f;
+        if (layout.Spec(id) == nullptr || (!writeAll && !scaled && !layout.Moved(id)))
             return false;
-        WritePx(layout, id, dst, k, sizeMul);
+        dst = PlacedPx(layout, id, k, sizeMul, ctx.layout.screenW, ctx.layout.screenH);
         return true;
     };
     apply("chat", ctx.layout.chat);
+    ctx.layout.chatZoom = (ember::On() && !layout.Moved("chat") ? ctx.layout.dockUi : sizeMul) * layout.PanelScale("chat");
     apply("minimap", ctx.layout.minimap);
     const bool dps = apply("dock_dmg", ctx.layout.dps);
     const bool framed = ctx.layout.partyFrame.w > 0.0f;
@@ -365,6 +413,17 @@ auto MakeInput(const Context& ctx, IGuiManager* gui, double now) -> Input
     return in;
 }
 
+// The game draws its pointer only while the mouse is its own, and the editor takes it: the GUI draws one meanwhile, which
+// also shows the resize arrows over a panel's edges. Set only on the way in and out, so it never turns off one it didn't turn on.
+void ShowPointer(IGuiManager* gui, bool show)
+{
+    static bool shown = false;
+    if (gui == nullptr || show == shown)
+        return;
+    gui->GetIO().MouseDrawCursor = show;
+    shown                        = show;
+}
+
 } // namespace
 
 auto PanelLogical(const char* id, float& x, float& y, float& w, float& h) -> bool
@@ -391,12 +450,11 @@ auto PanelPx(const char* id, float screenScale, float& x, float& y, float& w, fl
     if (U().layout.Spec(key) == nullptr)
         return false;
     const float k = screenScale > 0.0f ? screenScale : 1.0f;
-    const ImVec2 a = U().layout.PxMin(key, k);
-    const ImVec2 b = U().layout.PxMax(key, k, access::UiScale());
-    x = a.x;
-    y = a.y;
-    w = std::max(1.0f, b.x - a.x);
-    h = std::max(1.0f, b.y - a.y);
+    const Rect r  = PlacedPx(U().layout, id, k, access::UiScale(), gIn.screenW, gIn.screenH);
+    x = r.x;
+    y = r.y;
+    w = r.w;
+    h = r.h;
     return true;
 }
 
@@ -447,6 +505,12 @@ void Arrange(arrange::Arrangement arrangement)
 
 auto TakeArrangeNote() -> std::string
 {
+    if (gArrangeNote.empty() && !gScaleNotes.empty())
+    {
+        std::string note = std::move(gScaleNotes.front());
+        gScaleNotes.erase(gScaleNotes.begin());
+        return note;
+    }
     return std::exchange(gArrangeNote, std::string());
 }
 
@@ -495,6 +559,22 @@ auto FollowPanel(const char* id, Rect& r, float screenScale, bool shown) -> bool
         return false;
     r = dockgeo::FromPlace(placed, r, screenScale, 1.0f);
     return true;
+}
+
+auto DockScales() -> dockarrange::Scales
+{
+    dockarrange::Scales s;
+    if (!gBuilt || !gSeeded)
+        return s;
+    const edit::Layout& layout = U().layout;
+    const auto own = [&](const char* id) { return layout.Moved(id) ? 1.0f : layout.PanelScale(id); };
+    s.minimap = own("minimap"), s.dps = own("dock_dmg"), s.party = own("party"), s.gear = own("gear");
+    return s;
+}
+
+auto EdgeInset(float screenScale) -> float
+{
+    return std::floor((ember::T().margin + ember::T().padding) * screenScale);
 }
 
 auto DrawScale(const char* id, float screenScale) -> float
@@ -611,6 +691,8 @@ void BeforeFrame(Context& ctx, IGuiManager* gui, bool hudVisible, double now)
     if (gui != nullptr)
         style::SetGui(gui);
     LoadTextures(ctx);
+    // Each frame, as the dock theme can change.
+    GetTextures().tourPicture = ember::T().partyScene ? static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(ember::Tex(ctx, "party_art"))) : 0;
     if (!gSeeded)
         Seed(ctx);
     else if (CurrentDockLayout() != gSeededDock) // another dock layout: its own places
@@ -623,13 +705,17 @@ void BeforeFrame(Context& ctx, IGuiManager* gui, bool hudVisible, double now)
     }
     else
         Restock(ctx);
-    if (gArrange)
+    NoteScales(ctx);
+    if (gArrange && (!ctx.layout.panels || UnscaleForArrange()))
     {
         ApplyArrangement(ctx, *gArrange);
         gArrange.reset();
+        gArrangeRemembered = false;
     }
     gIn = MakeInput(ctx, gui, now);
-    usab_ashita::Frame(gCore, gIn, gCtx);
+    usab_ashita::Frame(gCore, gIn, gCtx, hudVisible);
+    if (!hudVisible)
+        ShowPointer(gui, false); // Draw, which shows it, doesn't run
     if (hudVisible && gui != nullptr)
         rail::Begin(ctx, gui);
     U().Update(gIn);
@@ -659,14 +745,7 @@ void Draw(Context& ctx, IGuiManager* gui)
     gui->End();
     if (U().WantsMouse(gIn))
         gui->SetNextFrameWantCaptureMouse(true);
-    // The game draws its pointer only while the mouse is its own, and the editor takes it: the GUI draws one meanwhile, which
-    // also shows the resize arrows over a panel's edges. Set only on the way in and out, so it never turns off one it didn't turn on.
-    static bool drawsPointer = false;
-    if (const bool editing = U().editor.Active() || U().tour.Active(); editing != drawsPointer)
-    {
-        gui->GetIO().MouseDrawCursor = editing;
-        drawsPointer                 = editing;
-    }
+    ShowPointer(gui, U().editor.Active() || U().tour.Active());
 }
 
 void OnPacket(const packets::Packet& in, double now)
@@ -685,6 +764,7 @@ auto Command(const std::string& sub, const std::string& args, bool* globalChange
 {
     if (!gReady)
         return {};
+    gScaleAsked = sub == "scale";
     return U().Command(sub, args, gCtx, globalChanged);
 }
 

@@ -308,7 +308,10 @@ namespace farplaneui
             }
             const float frac = lp ? static_cast<float>(limit) / 10000.0f : tnl > 0 ? static_cast<float>(exp) / static_cast<float>(tnl) : 0.0f;
             if (in.track.w >= 1.0f && in.track.h >= 1.0f)
+            {
                 mod::DrawBar(ctx, gui, ImVec2(in.track.x, in.track.y), ImVec2(in.track.w, in.track.h), frac, ember::FromU32(ember::style::kXp), 1.0f, false);
+                ember::Spark(ctx, gui, ImVec2(in.track.x, in.track.y), ImVec2(in.track.w, in.track.h), frac);
+            }
         }
         mod::EndPanel(p, &user_, docked_, ctx, "points");
     }

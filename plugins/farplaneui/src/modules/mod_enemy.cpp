@@ -158,10 +158,10 @@ namespace farplaneui
                 if (r.current)
                     ui::ImageAt(gui, ctx.white, ImVec2(top.x - 4, top.y - 2), ImVec2(w + 8, rowH), ImVec2(0, 0), ImVec2(1, 1), art::gold_hi, 0.12f);
                 // Row 1: name ............ -> target  distance
-                gui->TextColored(ToVec4(r.color), "%s", r.name.c_str());
+                gui->TextColored(ember::Ink(r.color), "%s", r.name.c_str());
                 const std::string right = rightText(r);
                 gui->SameLine(w - gui->CalcTextSize(right.c_str()).x);
-                gui->TextColored(ToVec4(Rgba{art::amber.r, art::amber.g, art::amber.b, 0.85f}), "%s", right.c_str());
+                gui->TextColored(ember::Ink(Rgba{art::amber.r, art::amber.g, art::amber.b, 0.85f}), "%s", right.c_str());
                 // Row 2: HP bar with percentage.
                 const ImVec2 bp = gui->GetCursorScreenPos();
                 const float hp  = r.hp / 100.0f;
@@ -170,7 +170,7 @@ namespace farplaneui
                 char hpText[8]{};
                 ::sprintf_s(hpText, "%d%%", r.hp);
                 gui->SetCursorScreenPos(ImVec2(bp.x + w - gui->CalcTextSize(hpText).x, bp.y + (mod::kStripBarH - lineH) * 0.5f));
-                gui->TextColored(ToVec4(art::gold_hi), "%s", hpText);
+                gui->TextColored(ember::Ink(art::gold_hi), "%s", hpText);
                 // Click anywhere on a live row to target it.
                 gui->SetCursorScreenPos(top);
                 gui->PushID(static_cast<int>(&r - rows.data()));

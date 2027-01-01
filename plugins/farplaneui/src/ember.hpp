@@ -42,6 +42,8 @@ namespace farplaneui::ember
         Rgba selected{Hex(0xd9773aff)};  // the fill of what is selected (a chat tab, the party row of your target)
         float corner{1};       // multiplies every rounded corner (Corner()): 0 = square
         bool plainCards{false}; // cards inside a panel are plain recesses: the panel's own art (rivets) is for panels
+        Rgba progress{Hex(0xd9773aff)}; // the fill of a progress bar: ember itself, unless the theme keeps that for buttons and warnings
+        Rgba hpMid{Hex(0x00000000)}, hpLow{Hex(0x00000000)}; // the party's HP bars at half and at 30% (hidden: the theme's danger colour at 30% only)
         bool roundMap{false};   // the minimap shows through a round hole in a plate (MapPlate)
         bool hpMarks{false};    // marks on the party's HP bars at hptext::kSteps
         bool hpColours{false};  // the party's HP percentage changes colour at hptext::kSteps
@@ -50,6 +52,13 @@ namespace farplaneui::ember
         float tileBand{0};      // height of the band of tiles along the top of the dock, party frame, pop-outs and Settings (0: none)
         float tileRoom{0};      // what the dock grows by for it, on top of dockH: the player's setting is left alone
         bool bandLine{true};    // a line in the accent under the band (Whitegate's); Winter's icicles hang free
+        float bandAspect{2};    // the band's tile is this many times as wide as it is tall. Past 2 it is a picture
+        float partyArt{0};      // height of the picture along the top of the party's own frame, in place of the band there (0: the band)
+        bool painting{false};   // a landscape rises out of the dock's top (tileband.hpp's kPaintingAbove), with the theme's emblem on it
+        bool partyScene{false}; // partyArt is one wide picture, and in the Panels layout it is on the party's panel too, under the members
+        bool spark{false};      // the XP bar ends in a glowing tip
+        bool accentInk{false};  // text on an accent fill is style::kOnEmber, not the text colour, which would not read there
+        bool light{false};      // dark text on a light panel: text is drawn through Readable, and its shadow is a pale halo
         bool mockupRows{false}; // in that frame: the modern UI mockup's tab and rows, not a title and Ember's rows
         float margin{10}, padding{12}, gap{16}, dividerInset{4}, dividerAlpha{90.0f / 255.0f}, radius{10};
         float chatW{700}, tabH{18}, tabPadX{9}, tabGap{6}, inputH{24};
@@ -71,6 +80,9 @@ namespace farplaneui::ember
     };
     auto T(void) -> Theme&;
     auto On(void) -> bool&; // [layout] emberDock
+    // The player's switches for Flower field and Moonlit lake; UseDockTheme applies them.
+    auto ShowPainting(void) -> bool&; // [layout] dockPainting: the landscape on the dock and the party's panel
+    auto ShowMapRing(void) -> bool&;  // [layout] mapRing: the burning ring around a round minimap
 
     // Where the dock's panels go (docklayout.hpp lists the layouts). Any theme works in any of them.
     auto CurrentDockLayout(void) -> DockLayout;
@@ -106,13 +118,33 @@ namespace farplaneui::ember
     // A corner radius as the dock theme draws it. RoundRect and Bar apply it; only direct rounding pushes need it.
     inline auto Corner(float radius) -> float { return radius * T().corner; }
 
+    // Whether the panels are light now, so that text on them must be dark.
+    auto Light(void) -> bool;
+    // A text colour as it reads on the theme's panels: in a light theme, deepened until it does. The text of an accent fill
+    // (style::kOnEmber) is left alone. Text() applies it; Ink is for text drawn with ImGui directly.
+    auto Readable(const Rgba& c) -> Rgba;
+    auto Ink(const Rgba& c) -> ImVec4;
+    auto Ink(const ImVec4& c) -> ImVec4;
+    auto OnAccent(void) -> Rgba; // text and knobs on a fill of the accent colour
+    auto TextShadow(void) -> Rgba; // what goes under text on a bar: black, or a pale halo in a light theme
+    // While one lives, text is drawn over the game's world and not on a panel: colours stay as given.
+    class OverWorld
+    {
+    public:
+        OverWorld(void);
+        ~OverWorld(void);
+        OverWorld(const OverWorld&)                    = delete;
+        auto operator=(const OverWorld&) -> OverWorld& = delete;
+    };
+    auto WorldIvory(void) -> Rgba; // the theme's text colour over the world: ivory in a light theme, whose own is ink
+
     // Inside an ImGui window (absolute screen positions).
     void Glass(Context& ctx, host::Gui* gui, const ImVec2& pos, const ImVec2& size, float alpha = 1.0f, bool card = false); // card: inside a panel
     // The theme's band of tiles along the top of a panel, `inset` px inside its edge (1 for RoundRect's, kArtEdge for
     // the panel art's), at scale k. Draws nothing in a theme without one.
     void TileBand(Context& ctx, host::Gui* gui, const ImVec2& pos, const ImVec2& size, float inset, float k);
     constexpr float kArtEdge = 3; // the panel art's edge lines
-    auto TileBandBottom(float inset, float k) -> float; // from the panel's top to under the band; 0 without one
+    auto TileBandBottom(float inset, float k, bool partyFrame = false) -> float; // from the panel's top to under the band; 0 without one
     void Pill(Context& ctx, host::Gui* gui, const ImVec2& pos, const ImVec2& size, const Rgba& tint, float alpha = 1.0f); // solid, tinted
     void Track(Context& ctx, host::Gui* gui, const ImVec2& pos, const ImVec2& size, float alpha = 1.0f);                 // dark + dim edge
     // Pill bar: track (dark, or `faint` = thin white track, or none) and a fill never narrower than its height.
@@ -126,6 +158,8 @@ namespace farplaneui::ember
     void Disc(host::Gui* gui, const ImVec2& centre, float radius, const Rgba& fill);
     // Rounded frame over a square (minimap): glass-coloured outside corners + edge line.
     void RoundFrame(Context& ctx, host::Gui* gui, const ImVec2& pos, const ImVec2& size);
+    // The glowing tip of a bar `size` big at `pos`, filled to `frac`, in the themes that have one.
+    void Spark(Context& ctx, host::Gui* gui, const ImVec2& pos, const ImVec2& size, float frac);
     // The plate over a round map `side` px big (roundmap.hpp), or null where the theme's map is square.
     auto MapPlate(Context& ctx, float side) -> IDirect3DTexture8*;
     // Modern's frames, cut from the supplied mockup. Each draws past the current window's clip and returns false
@@ -171,4 +205,6 @@ namespace farplaneui::ember
     // A panel drew in frame i of PanelFrames this frame. BuildDock draws only the frames drawn in last frame, so a panel the
     // player hid or undocked leaves no empty frame behind.
     void MarkPanelDrawn(size_t i);
+    // How many rows the party's panel has (the pet's too): its picture goes under them in the Panels layout.
+    void SetPartyRows(int rows);
 } // namespace farplaneui::ember

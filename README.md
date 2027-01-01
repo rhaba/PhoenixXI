@@ -16,7 +16,7 @@ addon once its exact version is listed as **Approved** below and on Phoenix's
 | [enemybar](addons/enemybar) | 1.5.1 | Approved 2026-10-05 | 2026-10-02 | Phoenix staff | Display only, sends nothing. Port of enemybar2; distance display off by default. |
 | [tTimers (party fork)](addons/ttimers) | 0.25-party.5 | Approved 2026-10-05 | 2026-10-02 | Phoenix staff | Fork of approved tTimers 0.25: party job ability recasts, theme, skin. |
 | [questtracker](addons/questtracker) | 0.3.1 | Pending review | 2026-10-05 | | Display only, sends nothing. Quest tracker with next steps, item / key item checks and kill counters. |
-| [FarplaneUI](plugins/farplaneui) (plugin) | 3.39 | Approved 2026-12-04 | 2026-11-17 | Phoenix staff | Ashita v4 plugin (C++), source included. Replaces and hides parts of the game UI. The approval covers updates. Its page lists what it sends. |
+| [FarplaneUI](plugins/farplaneui) (plugin) | 3.40 | Approved 2026-12-04 | 2026-11-17 | Phoenix staff | Ashita v4 plugin (C++), source included. Replaces and hides parts of the game UI. The approval covers updates. Its page lists what it sends. |
 
 Not approved (reviewed 2026-10-05) and removed from this repository:
 

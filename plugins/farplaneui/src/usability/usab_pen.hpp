@@ -92,7 +92,7 @@ inline void DrawText(usab::Pen* pen, ImVec2 pos, const char* text, ImFont* font,
     if (font != nullptr)
         pen->gui->PushFont(font, spx);
     if (shadow)
-        ember::Text(pen->gui, ImVec2(x, y + 0.8f), Rgba{0, 0, 0, 210.f / 255.f}, text);
+        ember::Text(pen->gui, ImVec2(x, y + 0.8f), ember::TextShadow(), text);
     ember::Text(pen->gui, ImVec2(x, y), usab::Pen::Col(col), text);
     if (font != nullptr)
         pen->gui->PopFont();

@@ -17,7 +17,7 @@ namespace farplaneui::ember
 {
     // The dock's look ([layout] dockTheme). Players read Ember as Brass and Modern as Crystal: up to 3.34 those names meant a
     // look and a layout, and now they name the layouts (docklayout.hpp).
-    enum class DockTheme : uint8_t { Ember, Modern, Metalworks, Whitegate, Winter };
+    enum class DockTheme : uint8_t { Ember, Modern, Metalworks, Whitegate, Winter, FlowerField, MoonlitLake };
 
     struct DockThemeInfo
     {
@@ -33,6 +33,8 @@ namespace farplaneui::ember
         {DockTheme::Metalworks, "metalworks", "Metalworks", "metalworks_dock\\", "hatch"},
         {DockTheme::Whitegate, "whitegate", "Whitegate", "whitegate_dock\\", "gilded"},
         {DockTheme::Winter, "winter", "Phoenix Winter", "winter_dock\\", "misty"},
+        {DockTheme::FlowerField, "flowerfield", "Flower field", "flowerfield_dock\\", "gilded"},
+        {DockTheme::MoonlitLake, "moonlitlake", "Moonlit lake", "moonlitlake_dock\\", "misty"},
     };
     inline constexpr int kDockThemes = static_cast<int>(std::size(kDockThemeInfo));
 

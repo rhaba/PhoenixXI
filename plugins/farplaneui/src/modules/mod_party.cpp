@@ -115,7 +115,7 @@ namespace farplaneui
                 const ImVec2 ts = gui->CalcTextSize(overlay);
                 const ImVec2 back = gui->GetCursorScreenPos();
                 gui->SetCursorScreenPos(ImVec2(pos.x + w - ts.x - 4, pos.y + (h - ts.y) * 0.5f));
-                gui->TextColored(ToVec4(textColor), "%s", overlay);
+                gui->TextColored(ember::Ink(textColor), "%s", overlay);
                 gui->SetCursorScreenPos(back);
             }
         }
@@ -651,6 +651,7 @@ namespace farplaneui
             if (draw.size() > static_cast<size_t>(ember::style::partyRow::membersMax))
                 draw.resize(static_cast<size_t>(ember::style::partyRow::membersMax));
             gPartyRows = std::max(1, static_cast<int>(draw.size()));
+            ember::SetPartyRows(gPartyRows);
             if (frame != nullptr)
             {
                 // The frame was sized from last frame's count: a member who just joined waits a frame for their row.
@@ -669,7 +670,7 @@ namespace farplaneui
                 else
                 {
                     // Between the tiles and the rows, so outside this window's clip.
-                    const float under = ember::TileBandBottom(ember::kArtEdge, ember::T().scale);
+                    const float under = ember::TileBandBottom(ember::kArtEdge, ember::T().scale, true);
                     gui->PushClipRect(ImVec2(fr.x, fr.y), ImVec2(fr.x + fr.w, fr.y + fr.h), false);
                     cfg::PushFont(gui, cfg::Font::Title, std::floor(ember::T().S(15)));
                     ember::TextCenter(gui, cx, std::floor(fr.y + (under + ember::T().S(frame->rowTop) - gui->GetTextLineHeight()) * 0.5f), ember::T().amber, "Party");
@@ -1206,18 +1207,18 @@ namespace farplaneui
                 const bool targeted = IsSelected(sel, party->GetMemberTargetIndex(i), party->GetMemberServerId(i));
                 const ImVec2 rowTop = gui->GetCursorScreenPos();
                 gui->PushID(static_cast<int>(i));
-                gui->TextColored(ToVec4(targeted || i == 0 ? art::gold_hi : art::amber), "%s", name);
+                gui->TextColored(ember::Ink(targeted || i == 0 ? art::gold_hi : art::amber), "%s", name);
                 gui->SameLine(std::max(110.0f, gui->GetContentRegionAvail().x * 0.55f));
                 const uint8_t mj = party->GetMemberMainJob(i), sj = party->GetMemberSubJob(i);
                 if (sj != 0)
-                    gui->TextColored(ToVec4(c.muted), "%s%u/%s%u", JobName(mj), party->GetMemberMainJobLevel(i), JobName(sj),
+                    gui->TextColored(ember::Ink(c.muted), "%s%u/%s%u", JobName(mj), party->GetMemberMainJobLevel(i), JobName(sj),
                         party->GetMemberSubJobLevel(i));
                 else
-                    gui->TextColored(ToVec4(c.muted), "%s%u", JobName(mj), party->GetMemberMainJobLevel(i));
+                    gui->TextColored(ember::Ink(c.muted), "%s%u", JobName(mj), party->GetMemberMainJobLevel(i));
                 if (party->GetMemberZone(i) != myZone)
                 {
                     const char* zn = party->GetMemberZone(i) != 0 ? ctx.core->GetResourceManager()->GetString("zones.names", party->GetMemberZone(i)) : nullptr;
-                    gui->TextColored(ToVec4(c.faint), "(%s)", zn != nullptr && zn[0] != '\0' ? zn : "other zone");
+                    gui->TextColored(ember::Ink(c.faint), "(%s)", zn != nullptr && zn[0] != '\0' ? zn : "other zone");
                 }
                 else
                 {

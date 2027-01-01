@@ -19,7 +19,7 @@ void Usability::RegisterDefaultPanels() {
     using namespace edit;
     // Defaults = today's hard-coded 1080p positions (measured from the 1440p capture / (4/3)). VERIFY against the
     // dock code: replace each with the value the module currently computes, so "Reset" means "as it is now".
-    layout.Register({ "chat",     "CHAT",       UIcon::Tell,     { 20, 889, 683, 170 }, 300, 100, 1200, 600, kMove | kResize | kDockSlot, 0 });
+    layout.Register({ "chat",     "CHAT",       UIcon::Tell,     { 20, 889, 683, 170 }, 300, 100, 1200, 600, kMove | kResize | kDockSlot | kScalesInside, 0 });
     layout.Register({ "minimap",  "MINIMAP",    UIcon::Zone,     { 718, 890, 168, 167 }, 120, 120, 400, 400, kMove | kResize | kDockSlot, 1 });
     layout.Register({ "dock_dmg", "DMG (DOCK)", UIcon::Sword,    { 890, 889, 220, 169 }, 160, 100, 600, 400, kMove | kResizeW | kDockSlot, 2 });
     layout.Register({ "party",    "PARTY",      UIcon::User,     { 1114, 889, 623, 169 }, 360, 169, 1200, 400, kMove | kResizeW | kDockSlot, 3 });   // minH keeps 6 rows (PARTY_FIX)
@@ -101,7 +101,7 @@ void Usability::Init(rail::Manager* rail, std::function<bool(const std::string&,
           [this](ImVec2& a, ImVec2& b) { a = layout.PxMin("party", lastScale_); b = layout.PxMax("party", lastScale_, access::UiScale()); return b.x > a.x; } },
         { "ALERTS AND LAYOUTS", "Important events show here. Save layouts like party or crafting and switch with /fpui layout <name>.", A::Below,
           [this](ImVec2& a, ImVec2& b) { a = layout.PxMin("alerts", lastScale_); b = layout.PxMax("alerts", lastScale_); return true; } },
-        { "MAKE IT YOURS", "The dock has five looks (Brass, Crystal, Metalworks, Whitegate, Phoenix Winter) and three layouts (Ember, Modern, Panels). Pick them in Settings > Theme & Layout.", A::None, nullptr, ShowPage("@theme") },
+        { "MAKE IT YOURS", "The dock has seven looks (Brass, Crystal, Metalworks, Whitegate, Phoenix Winter, Flower field, Moonlit lake) and three layouts (Ember, Modern, Panels). Pick them in Settings > Theme & Layout.", A::None, nullptr, ShowPage("@theme") },
         { "ONLY WHAT YOU WANT", "Turn off any panel you don't need, like the gear grid, in Settings > Look & Layout > Panels. In /fpui edit, the eye on a panel's label does the same.", A::None, nullptr, ShowPage("panels") },
         { "ALL COMMANDS", "/fpui help opens the cheat sheet. Esc closes the top panel first, then the game menu.", A::None, nullptr },
     };

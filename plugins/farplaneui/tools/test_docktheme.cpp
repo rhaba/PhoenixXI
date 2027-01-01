@@ -1,4 +1,5 @@
 // Tests for src/docktheme.hpp (the dock theme table) and src/theme_colours.hpp. Checks rather than assert, so a Release build (NDEBUG) tests too.
+#include "daytheme.hpp"
 #include "docktheme.hpp"
 #include "theme_colours.hpp"
 
@@ -47,6 +48,23 @@ int main()
         "Phoenix Winter's art folder and its ice-blue bar");
     Check(ThemeColour(DockTheme::Winter, 0xcf733e80) == 0x5cbde980, "the accent becomes ice blue");
 
+    Check(std::string(DockThemeName(DockTheme::FlowerField)) == "flowerfield" && std::string(DockThemeName(DockTheme::MoonlitLake)) == "moonlitlake",
+        "the Farplane themes' ini names");
+    Check(std::string(DockThemeFolder(DockTheme::FlowerField)) == "flowerfield_dock\\" && std::string(DockThemeFolder(DockTheme::MoonlitLake)) == "moonlitlake_dock\\",
+        "the Farplane themes' art folders");
+    Check(ThemeColour(DockTheme::FlowerField, 0xcf733e80) == 0xffa04080 && ThemeColour(DockTheme::MoonlitLake, 0xcf733e80) == 0x7fd6d080,
+        "the accent becomes orange by day and teal by night");
+
+    // From 6:00 to 18:00 of Vana'diel's day it is Flower field, and Moonlit lake the rest, whichever theme was picked.
+    for (int i = 0; i < kDockThemes; ++i)
+    {
+        const auto picked = static_cast<DockTheme>(i);
+        for (const double day : {6.0, 12.0, 17.99})
+            Check(ThemeAtHour(picked, day) == DockTheme::FlowerField, "Flower field by day");
+        for (const double night : {0.0, 5.99, 18.0, 23.99})
+            Check(ThemeAtHour(picked, night) == DockTheme::MoonlitLake, "Moonlit lake by night");
+    }
+
     // Colours written for Ember: glass, metal and accent change, the alpha is kept, a colour with a meaning is left alone.
     constexpr DockTheme kMetal = DockTheme::Metalworks;
     Check(ThemeColour(kMetal, 0xcf733e80) == 0xa8402b80, "the accent becomes oxide, its alpha kept");
@@ -90,7 +108,8 @@ int main()
     }
 
     // Not a dock theme: refused, and the current choice is kept. "on" and "height" are /fpui theme's other arguments.
-    for (const char* bad : {"", "on", "off", "height", "emb", "embers", " ember", "farplane9"})
+    // Parchment and Nightfall were in test builds of 3.40 only: settings saved with one keep the default, Brass.
+    for (const char* bad : {"", "on", "off", "height", "emb", "embers", " ember", "farplane9", kByHourName, "parchment", "nightfall"})
     {
         DockTheme out = DockTheme::Modern;
         Check(!ParseDockTheme(bad, out) && out == DockTheme::Modern, "an unknown name is refused and changes nothing");

@@ -13,7 +13,7 @@ Where the dock's panels go: Ember (all of them in one dock), Modern (the party i
 _Avoid_: dock theme (how it looks), saved layout (the places a player saves with `/fpui layout`, which include the dock layout they are for)
 
 **Dock theme**:
-The look of the HUD's dock and its panels: Brass (warm glass, brass, ember orange), Crystal (deep blue glass, pale brass, crystal blue), Metalworks (riveted gunmetal, square corners, oxide red), Whitegate (aubergine lacquer, turquoise and saffron edges, arched buttons, a band of star tiles) or Phoenix Winter (night blue, ice-blue edges, frost-white text, icicles along the top, after the Phoenix server's winter site). Features are the same in each, except that Crystal has its own party rows in the Modern layout, that Metalworks marks the party's HP bars at 25, 50 and 75%, colours the percentage at those points, and shows the minimap in a round window, that Whitegate colours the percentage at the same points, and that Metalworks and Whitegate have their own typefaces.
+The look of the HUD's dock and its panels: Brass (warm glass, brass, ember orange), Crystal (deep blue glass, pale brass, crystal blue), Metalworks (riveted gunmetal, square corners, oxide red), Whitegate (aubergine lacquer, turquoise and saffron edges, arched buttons, a band of star tiles), Phoenix Winter (night blue, ice-blue edges, frost-white text, icicles along the top, after the Phoenix server's winter site), Flower field (dusk, gold and orange) or Moonlit lake (after dark, teal); the last two carry Farplane's own artwork, and can change with Vana'diel's time. Features are the same in each, except that Crystal has its own party rows in the Modern layout, that Metalworks marks the party's HP bars at 25, 50 and 75%, colours the percentage at those points, and shows the minimap in a round window, that Whitegate colours the percentage at the same points, that Flower field and Moonlit lake have HP bars that change colour and a round minimap too, and that Metalworks and Whitegate have their own typefaces.
 _Avoid_: skin, style, palette (the mask's palettes are a different setting), Ember or Modern for a look (they are dock layouts; the code and saved settings still use them for Brass and Crystal)
 
 **Minimap dot**:
@@ -55,7 +55,7 @@ The game's row of icons for the effects on you. Its cursor can select one, and E
 _Avoid_: buff menu, status-icon cursor
 
 **Log key**:
-F or numpad +. The game's two keys for its game log and its status icons; each does what the other does.
+F or numpad +. The game's two keys for its game log and its status icons; each does what the other does. In a list they also move the cursor to its Sort box.
 _Avoid_: F key, when either key is meant
 
 **Log key window**:

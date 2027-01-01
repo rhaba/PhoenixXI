@@ -331,7 +331,7 @@ namespace farplaneui
 
         // ---- Header and toolbar ----
         cfg::PushFont(gui, cfg::Font::Medium, 15.0f);
-        gui->TextColored(kAmber, "LuAshitacast sets");
+        gui->TextColored(ember::Ink(kAmber), "LuAshitacast sets");
         cfg::PopFont(gui);
         gui->SameLine(0.0f, 16.0f);
         {
@@ -408,7 +408,7 @@ namespace farplaneui
         if (w.history.Dirty())
         {
             gui->SameLine(0.0f, 12.0f);
-            gui->TextColored(kAmber, "Not saved");
+            gui->TextColored(ember::Ink(kAmber), "Not saved");
         }
         // Rag's profile for the job you're on: written here when the job has no file, else replaced through the
         // LuAshitacast page's backup and second click (the window never replaces a file by itself).
@@ -449,14 +449,14 @@ namespace farplaneui
             }
         }
         if (!w.message.empty())
-            gui->TextColored(w.error ? kError : kOk, "%s", w.message.c_str());
+            gui->TextColored(ember::Ink(w.error ? kError : kOk), "%s", w.message.c_str());
         if (!w.readOnly.empty())
-            gui->TextColored(kAmber, "%s", w.readOnly.c_str());
+            gui->TextColored(ember::Ink(kAmber), "%s", w.readOnly.c_str());
 
         // ---- What's wrong with the profile ----
         if (!w.problems.empty())
         {
-            gui->TextColored(kError, "%d problem%s in this profile:", static_cast<int>(w.problems.size()), w.problems.size() == 1 ? "" : "s");
+            gui->TextColored(ember::Ink(kError), "%d problem%s in this profile:", static_cast<int>(w.problems.size()), w.problems.size() == 1 ? "" : "s");
             int shown = 0;
             for (const auto& pr : w.problems)
             {
@@ -522,7 +522,7 @@ namespace farplaneui
                 w.showNotOwned = !w.showNotOwned;
             if (w.showNotOwned)
                 for (const auto& n : w.notOwned)
-                    gui->TextColored(kError, "  %s", n.c_str());
+                    gui->TextColored(ember::Ink(kError), "  %s", n.c_str());
             gui->Separator();
 
             // New / Duplicate / Rename / Delete.
@@ -638,7 +638,7 @@ namespace farplaneui
                     if (!header)
                     {
                         header = true;
-                        gui->TextColored(kAmber, "%s", le::kGroupName[g]);
+                        gui->TextColored(ember::Ink(kAmber), "%s", le::kGroupName[g]);
                     }
                     const bool priority = le::UsesPriority(e.name, text.substr(e.begin, e.end - e.begin));
                     const std::string label = "  " + e.name + (priority ? "  [list]" : "") + (nth > 0 ? "  (again)" : "") + "##" + e.name +
@@ -709,7 +709,7 @@ namespace farplaneui
             else
             {
                 cfg::PushFont(gui, cfg::Font::Medium, 15.0f);
-                gui->TextColored(kIvory, "%s", cur->name.c_str());
+                gui->TextColored(ember::Ink(kIvory), "%s", cur->name.c_str());
                 cfg::PopFont(gui);
                 gui->SameLine(0.0f, 14.0f);
                 // /lac set equips what LuAshitacast loaded: this file, saved.
@@ -743,7 +743,7 @@ namespace farplaneui
                     }
                 }
                 if (code)
-                    gui->TextColored(kAmber, "This set is built in code (not a plain table), so it's shown here but not changed.");
+                    gui->TextColored(ember::Ink(kAmber), "This set is built in code (not a plain table), so it's shown here but not changed.");
 
                 // The other side of the comparison: first pieces only.
                 std::string other[16];
@@ -800,7 +800,7 @@ namespace farplaneui
                     // Words on a cell are text items placed over it (the plugin draws through the GUI manager, not a draw list).
                     auto word = [&](const ImVec2& at, const ImVec4& color, const std::string& s) {
                         gui->SetCursorScreenPos(at);
-                        gui->TextColored(color, "%s", s.c_str());
+                        gui->TextColored(ember::Ink(color), "%s", s.c_str());
                     };
                     if (keyword)
                         word(ImVec2(pos.x + 4, pos.y + cell * 0.32f), kAmber, first.substr(0, 6));
@@ -811,7 +811,7 @@ namespace farplaneui
                     if (v.list && v.choices.size() > 1)
                     {
                         // The list's length, in the corner.
-                        ember::RoundRect(gui, ImVec2(pos.x + cell - 15, pos.y + 1), ImVec2(14, 14), Rgba{0.12f, 0.09f, 0.07f, 0.86f}, Rgba{0, 0, 0, 0}, 3.0f, 0.0f);
+                        ember::RoundRect(gui, ImVec2(pos.x + cell - 15, pos.y + 1), ImVec2(14, 14), ember::Light() ? ember::T().glass : Rgba{0.12f, 0.09f, 0.07f, 0.86f}, Rgba{0, 0, 0, 0}, 3.0f, 0.0f);
                         word(ImVec2(pos.x + cell - 12, pos.y), kAmber, std::to_string(v.choices.size()));
                     }
                     const bool differs = haveOther && _stricmp(other[s].c_str(), first.c_str()) != 0;
@@ -864,7 +864,7 @@ namespace farplaneui
                 {
                     const int s = w.slot;
                     le::SlotValue v = values[s];
-                    gui->TextColored(kAmber, "%s", kLabel[s]);
+                    gui->TextColored(ember::Ink(kAmber), "%s", kLabel[s]);
                     gui->SameLine();
                     gui->TextDisabled("%s", v.choices.empty() ? "(not in this set: LuAshitacast leaves it as it is)" : "");
                     gui->BeginDisabled(!setEditable || !v.ok);
@@ -923,7 +923,7 @@ namespace farplaneui
                             const host::Item* item = le::IsKeyword(c.name) ? nullptr : w.Find(ctx, c.name);
                             const int level        = c.level > 0 ? c.level : item != nullptr ? item->Level : 0;
                             gui->PushID(static_cast<int>(n));
-                            gui->TextColored(item == nullptr ? kDim : w.Have(item) ? kIvory : kError, "[%2d] %s", level, c.name.c_str());
+                            gui->TextColored(ember::Ink(item == nullptr ? kDim : w.Have(item) ? kIvory : kError), "[%2d] %s", level, c.name.c_str());
                             gui->SameLine(midW - 170.0f);
                             gui->BeginDisabled(!setEditable);
                             if (gui->SmallButton("Up") && n > 0)
@@ -1007,7 +1007,7 @@ namespace farplaneui
                 if (haveOther)
                 {
                     gui->Separator();
-                    gui->TextColored(kAmber, "Differences from %s", w.compareWith.empty() ? "what you're wearing" : w.compareWith.c_str());
+                    gui->TextColored(ember::Ink(kAmber), "Differences from %s", w.compareWith.empty() ? "what you're wearing" : w.compareWith.c_str());
                     int diffs = 0;
                     for (const int s : kGrid)
                     {
@@ -1111,7 +1111,7 @@ namespace farplaneui
                                                  ? ctx.textures->Memory(item->Id, item->Bitmap, item->ImageSize)
                                                  : nullptr;
                     const std::string label = "[" + std::to_string(it.level) + "]      " + it.name + "   " + DescStart(it.desc);
-                    gui->PushStyleColor(ImGuiCol_Text, it.bags != 0 ? kIvory : kDim);
+                    gui->PushStyleColor(ImGuiCol_Text, ember::Ink(it.bags != 0 ? kIvory : kDim));
                     const bool clicked = gui->Selectable(label.c_str(), false, ImGuiSelectableFlags_None, ImVec2(0, 20.0f));
                     gui->PopStyleColor();
                     if (tex != nullptr)

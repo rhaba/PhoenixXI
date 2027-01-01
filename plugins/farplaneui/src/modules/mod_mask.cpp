@@ -103,7 +103,7 @@ namespace farplaneui
         }
         else if (sub == "theme") // a dock theme's name never gets here (farplaneui.cpp); the colour themes are gone
         {
-            ctx.Print("Themes: brass, crystal, metalworks, whitegate, winter. Use /fpui theme <name>.");
+            ctx.Print("Themes: brass, crystal, metalworks, whitegate, winter, flowerfield, moonlitlake, or daynight to change with Vana'diel's time. Use /fpui theme <name>.");
             return true;
         }
         else

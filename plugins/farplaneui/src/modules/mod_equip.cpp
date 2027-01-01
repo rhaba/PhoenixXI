@@ -198,7 +198,7 @@ namespace farplaneui
                 right = o.x + gridW;
                 rowY = o.y + 4 * (cell + gap) + 2, rowH = textH;
                 gui->SetCursorScreenPos(ImVec2(right - coinW - gui->CalcTextSize(g.c_str()).x, rowY));
-                gui->TextColored(ToVec4(art::gold_hi), "%s", g.c_str());
+                gui->TextColored(ember::Ink(art::gold_hi), "%s", g.c_str());
                 gui->SetCursorScreenPos(ImVec2(o.x, o.y + 4 * (cell + gap) + lineH));
             }
             cfg::PopFont(gui);

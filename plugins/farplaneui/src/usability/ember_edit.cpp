@@ -31,7 +31,7 @@ ImVec2 Layout::PxMin(const std::string& id, float k) const {
 }
 ImVec2 Layout::PxMax(const std::string& id, float k, float sizeMul) const {
     auto p = Find(id); const PanelSpec* s = Spec(id); RectL r = p ? p->r : (s ? s->def : RectL{});
-    const float m = k * sizeMul * (p ? p->scale : 1.f); const ImVec2 a = PxMin(id, k);
+    const float m = k * sizeMul * (p && !(s && s->flags & kScalesInside) ? p->scale : 1.f); const ImVec2 a = PxMin(id, k);
     return ImVec2(std::floor(a.x + r.w * m), std::floor(a.y + r.h * m));
 }
 void Layout::Reset(const std::string& id) {
@@ -44,7 +44,7 @@ bool Layout::Moved(const std::string& id) const {
     if (!s || !p) return false;
     if (std::fabs(p->r.x - s->def.x) > 0.5f || std::fabs(p->r.y - s->def.y) > 0.5f) return true;
     if (std::fabs(p->r.w - s->def.w) > 0.5f || std::fabs(p->r.h - s->def.h) > 0.5f) return true;
-    return std::fabs(p->scale - 1.f) > 0.001f || p->dockIndex != s->dockIndex;
+    return (!(s->flags & kDockSlot) && std::fabs(p->scale - 1.f) > 0.001f) || p->dockIndex != s->dockIndex;
 }
 void Layout::Save(const Setter& set) const {
     char b[32];
@@ -68,6 +68,7 @@ void Layout::Load(const Getter& get) {
         Placement& p = Get(s.id); const std::string k = "layout." + s.id + ".";
         p.r = s.def; p.scale = 1.f; p.dockIndex = s.dockIndex; p.collapsed = false;
         if (const char* t = get((k + "collapsed").c_str())) { bool c; if (ParseOnOff(t, c)) p.collapsed = c; }
+        if (float v = 1.f; s.flags & kDockSlot) if (const char* t = get((k + "scale").c_str()); t && ParseFloat(t, v)) p.scale = Clamp(v, 0.75f, 1.5f);
         if (const char* t = get((k + "moved").c_str())) { bool m; if (ParseOnOff(t, m) && !m) continue; }
         if (!get((k + "x").c_str())) continue;
         float v;
@@ -339,7 +340,7 @@ void Editor::DrawPanelFrame(Pen* dl, const PanelSpec& s, const Placement& p, int
     char rd[64]; std::snprintf(rd, sizeof rd, "%.0f x %.0f   x %.0f  y %.0f", p.r.w, p.r.h, p.r.x, p.r.y);
     const float rw = st::MeasureText(fn, 10.f * k, rd).x + 16 * k;
     const ImVec2 ra(std::floor(b.x - rw), std::floor(b.y + 6 * k)), rb(b.x, std::floor(b.y + 26 * k));
-    dl->AddRectFilled(ra, rb, st::RGBA(10, 12, 26, 235), std::floor(5 * k)); dl->AddRect(ra, rb, st::WithAlpha(st::kEmber, 0.8f), std::floor(5 * k));
+    dl->AddRectFilled(ra, rb, st::Ground(st::RGBA(10, 12, 26, 235)), std::floor(5 * k)); dl->AddRect(ra, rb, st::WithAlpha(st::kEmber, 0.8f), std::floor(5 * k));
     st::DrawText(dl, ImVec2((ra.x + rb.x) * 0.5f, (ra.y + rb.y) * 0.5f), rd, fn, 10.f * k, st::kEmberHot, "mm");
 }
 
@@ -370,7 +371,7 @@ void Editor::DrawToolbar(Pen* dl, const Input& in) {
         case 2:  fill = st::WithAlpha(hov ? st::kEmberHover : st::kEmber, 0.95f); rim = Brass(0.92f, 0.9f); col = st::kOnEmber; break;
         case 1:  fill = st::WithAlpha(st::kEmber, 0.18f); rim = st::WithAlpha(st::kEmber, 0.85f); col = st::kEmberHot; break;
         case 3:  fill = st::WithAlpha(st::kDanger, 0.16f); rim = st::WithAlpha(st::kDanger, 0.8f); col = st::RGBA(0xFF, 0xC2, 0xB4); break;
-        default: fill = hov ? st::RGBA(30, 32, 52, 235) : st::RGBA(14, 16, 32, 225); rim = Brass(0.62f, 0.7f); col = hov ? st::kIvory : Brass(0.86f); break;
+        default: fill = hov ? st::Ground(st::RGBA(30, 32, 52, 235)) : st::Ground(st::RGBA(14, 16, 32, 225)); rim = Brass(0.62f, 0.7f); col = hov ? st::kIvory : Brass(0.86f); break;
         }
         dl->AddRectFilled(a, c, fill, r); dl->AddRect(a, c, rim, r, 0, std::max(1.f, std::floor(k)));
         if (*b.label) {
@@ -384,7 +385,7 @@ void Editor::DrawToolbar(Pen* dl, const Input& in) {
     const char* hint = "Drag  move     Corner  resize     Rail tab  reorder     Shift  no snap     Ctrl+Wheel  scale     Esc  done";
     ImFont* fbody = st::BodyFont(); const float hw = st::MeasureText(fbody, 10.5f * k, hint).x + 24 * k;
     const ImVec2 ha(std::floor(in.screenW * 0.5f - hw * 0.5f), y0 + h + std::floor(8 * k)), hb(ha.x + hw, ha.y + std::floor(30 * k));
-    dl->AddRectFilled(ha, hb, st::RGBA(10, 12, 26, 200), std::floor(8 * k)); dl->AddRect(ha, hb, Brass(0.6f, 0.35f), std::floor(8 * k));
+    dl->AddRectFilled(ha, hb, st::Ground(st::RGBA(10, 12, 26, 200)), std::floor(8 * k)); dl->AddRect(ha, hb, Brass(0.6f, 0.35f), std::floor(8 * k));
     st::DrawText(dl, ImVec2(ha.x + 12 * k, (ha.y + hb.y) * 0.5f), hint, fbody, 10.5f * k, st::kMuted, "lm");   // TODO: keycap_9slice per key (see gen_edit.py hintline)
 }
 

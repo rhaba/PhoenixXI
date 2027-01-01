@@ -60,6 +60,32 @@ namespace farplaneui::ember
         // Dark ink on the bright accent fill
         {0x1a1020, 0x0b1520}, {0x1b0f08, 0x0b1520},
     };
+    inline constexpr ColourPair kFlowerFieldColours[] = {
+        // Navy glass -> the night's blue, dark to light
+        {0x0a0c18, 0x060a16}, {0x0e1020, 0x0b1020}, {0x101322, 0x0b1020}, {0x101324, 0x0b1020}, {0x141729, 0x121a33}, {0x161a30, 0x0f1629},
+        {0x1a1f38, 0x18213f}, {0x1e2238, 0x1d2747}, {0x1e233c, 0x1d2747}, {0x20263f, 0x0f1629}, {0x2a2f4a, 0x1d2747},
+        // Brass -> gold
+        {0xe6b479, 0xffc56b}, {0xe8c27a, 0xffc56b}, {0xd2a46c, 0xc9b08c}, {0xfff0dc, 0xffe0ac}, {0xfff3e0, 0xf6ead2},
+        // The ember accent -> the flowers' orange
+        {0xcf733e, 0xffa040}, {0xd9773a, 0xffa040}, {0xe08a4a, 0xffb862}, {0xa9471b, 0xc46a1c}, {0xffb067, 0xffc98a},
+        // Text: ivory and its warm greys -> the site's ivory and violet greys
+        {0xf3e9d8, 0xf6ead2}, {0xdcd2c2, 0xe9e1d2}, {0xd9cdb8, 0xc6bdc6}, {0x9a8f80, 0xa39cae},
+        // Dark ink on the bright accent fill
+        {0x1a1020, 0x1a0d04}, {0x1b0f08, 0x1a0d04},
+    };
+    inline constexpr ColourPair kMoonlitLakeColours[] = {
+        // Navy glass -> the night's blue, dark to light
+        {0x0a0c18, 0x060a16}, {0x0e1020, 0x0b1020}, {0x101322, 0x0b1020}, {0x101324, 0x0b1020}, {0x141729, 0x121a33}, {0x161a30, 0x0f1629},
+        {0x1a1f38, 0x18213f}, {0x1e2238, 0x1d2747}, {0x1e233c, 0x1d2747}, {0x20263f, 0x0f1629}, {0x2a2f4a, 0x1d2747},
+        // Brass: lines -> the lake's teal, titles -> gold
+        {0xe6b479, 0x7fd6d0}, {0xe8c27a, 0xffc56b}, {0xd2a46c, 0xa9c4c6}, {0xfff0dc, 0xc9f3ef}, {0xfff3e0, 0xf6ead2},
+        // The ember accent -> teal
+        {0xcf733e, 0x7fd6d0}, {0xd9773a, 0x7fd6d0}, {0xe08a4a, 0xa2e6e1}, {0xa9471b, 0x3f8f8b}, {0xffb067, 0xb4ebe6},
+        // Text: ivory and its warm greys -> the site's ivory and violet greys
+        {0xf3e9d8, 0xf6ead2}, {0xdcd2c2, 0xe9e1d2}, {0xd9cdb8, 0xc6bdc6}, {0x9a8f80, 0xa39cae},
+        // Dark ink on the bright accent fill
+        {0x1a1020, 0x06201f}, {0x1b0f08, 0x06201f},
+    };
     constexpr auto ThemeColours(DockTheme theme) -> std::span<const ColourPair>
     {
         switch (theme)
@@ -67,6 +93,8 @@ namespace farplaneui::ember
         case DockTheme::Metalworks: return kMetalworksColours;
         case DockTheme::Whitegate: return kWhitegateColours;
         case DockTheme::Winter: return kWinterColours;
+        case DockTheme::FlowerField: return kFlowerFieldColours;
+        case DockTheme::MoonlitLake: return kMoonlitLakeColours;
         default: return {};
         }
     }

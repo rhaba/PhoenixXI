@@ -106,6 +106,84 @@ int main()
         Check(Same(moved, Rect{100, 200, 300, 61}), "a moved one keeps the layout's height");
     }
 
+    // A panel's own scale: it grows right and down, and stays on the screen. The dock's contents end 22 px above its bottom.
+    {
+        const auto keep = [](const Rect& r, float w, float h) { return KeepOnScreen(r, w, h, 1920.0f, 1080.0f, 22.0f); };
+        Check(Same(keep(Rect{22, 857, 783, 241}, 653, 201), Rect{22, 817, 783, 241}), "the dock's chat at 1.2 keeps its bottom edge");
+        Check(Same(keep(Rect{1542, 1022, 427, 38}, 356, 38), Rect{1471, 1022, 427, 38}), "the party at 1.2 keeps its right edge");
+        Check(Same(keep(Rect{1727, 12, 265, 42}, 177, 28), Rect{1639, 12, 265, 42}), "nor does the network readout go off the right");
+        Check(Same(keep(Rect{22, 857, 653, 201}, 653, 201), Rect{22, 857, 653, 201}), "at 1 nothing moves");
+        Check(Same(keep(Rect{22, 857, 490, 151}, 653, 201), Rect{22, 857, 490, 151}), "nor at a smaller scale");
+        Check(Same(keep(Rect{300, 300, 783, 241}, 653, 201), Rect{300, 300, 783, 241}), "one with room grows in place");
+        Check(Same(keep(Rect{1600, 1000, 783, 241}, 653, 201), Rect{1470, 960, 783, 241}), "one the player put over the edge goes no further out");
+        Check(Same(keep(Rect{10, 5, 2400, 1300}, 1600, 870), Rect{0, 0, 2400, 1300}), "one larger than the screen keeps its top left corner");
+        Check(Same(keep(Rect{-100, 300, 783, 241}, 653, 201), Rect{-100, 300, 783, 241}), "one over the left edge stays there");
+    }
+
+    // The target, resting and XP bars, centred over the dock: a larger UI's keep clear of the compass.
+    {
+        const auto left = [](float ui, float screenW, float clearX) {
+            const float bars = 1110.0f * ui, gaps = 24.0f * ui;
+            return (screenW - bars * CentredRowFit(bars, gaps, 1134.0f, screenW, clearX, 0.5f) - gaps) * 0.5f;
+        };
+        Check(Near(left(1.0f, 1920, 388), 393.0f), "at scale 1 the row is as it was");
+        Check(Near(left(1.5f, 1920, 388), 388.0f), "at 1.5 it stops at the compass");
+        Check(Near(left(1.0f, 1440, 388), 153.0f), "a narrow screen's row is as it was at scale 1");
+        Check(Near(left(1.5f, 1440, 388), 153.0f), "and grows no further over the compass");
+        Check(Near(left(1.5f, 2560, 388), 429.5f), "a wide screen has room for all of it");
+        Check(Near(CentredRowFit(3000, 24, 1134, 1920, 388, 0.5f), 0.5f), "the bars keep half their width");
+    }
+
+    // The party's picture in the Panels layout: inside its panel, under the members, at each size of party and panel.
+    for (const float k : {1.0f, 4.0f / 3.0f, 2.0f})
+        for (const float ui : {0.75f, 1.0f, 1.2f, 1.5f})
+        {
+            const Rect party{100, 800 * k, 410 * k * ui, 201 * k * ui};
+            const Rect frame = PanelFrame(party, 6 * k, 0.0f);
+            float last       = 1000 * k;
+            for (int rows = 1; rows <= 6; ++rows)
+            {
+                const float end = party.y + party.h * static_cast<float>(rows) / 6;
+                const Rect at   = UnderRows(frame, end, k, 4 * k, 104 * k, 48 * k);
+                Check(at.w == 0 || (at.y >= end && at.y >= frame.y && at.y + at.h <= frame.y + frame.h && at.x >= frame.x && at.x + at.w <= frame.x + frame.w),
+                    "the picture is in the panel, under the rows");
+                Check(at.h <= last, "and gives way as members join");
+                Check(rows != 1 || at.h >= 100 * k, "one member leaves it its size");
+                Check(rows != 6 || at.w == 0, "a full party leaves it no room");
+                last = at.h;
+            }
+        }
+
+    // The Farplane themes' emblem on the painting: clear of the compass, its ribbon and the bars, in both docks. The sums for
+    // those are mod_compass.cpp's and PlaceTopPills'.
+    for (const float screenH : {1080.0f, 1440.0f, 2160.0f})
+        for (const float ui : {0.75f, 1.0f, 1.25f, 1.5f})
+            for (const float compass : {0.6f, 1.0f, 1.5f, 2.0f})
+                for (const bool modern : {false, true})
+                {
+                    const float k = screenH / 1080.0f, screenW = 1920 * k, dockY = screenH - 300 * k, top = dockY - 132 * k;
+                    const float dockW = (modern ? 1250.0f : 1900.0f) * k, line = 17, pill = std::round(22 * k * compass);
+                    const float h = 52 * compass + line + 8 + pill + 6, y = dockY + 12 * k - h - 8, x = 22 * k;
+                    const Rect rose{x + 23 * compass - line / 2, y, 104 * compass + line, h - pill - 6};
+                    const Rect ribbon{x, y + h - pill, 10 * k + dockW - x, pill};
+                    const float barX = std::max(modern ? 390 * k : 0.0f, std::min(402 * k, (screenW - 1134 * k * ui) / 2));
+                    const float barY = dockY - (61 + 46 * (ui - 1)) * k;
+                    const Rect taken[] = {rose, ribbon, Rect{std::max(barX, 390 * k), barY, 1134 * k, 46 * k * ui}, Rect{}, Rect{}};
+                    const Rect in{24 * k, top, dockW - 28 * k, 132 * k};
+                    const Rect at = ClearSpot(in, 84 * k, 48 * k, 8 * k, taken);
+                    const std::string name = std::to_string(screenH) + " ui " + std::to_string(ui) + " compass " + std::to_string(compass);
+                    Check(at.w >= 48 * k && at.x >= in.x && at.y >= top && at.y + at.h <= dockY, "the emblem is on the painting: " + name);
+                    for (const Rect& t : taken)
+                        Check(t.w <= 0 || at.x >= t.x + t.w || at.x + at.w <= t.x || at.y >= t.y + t.h || at.y + at.h <= t.y, "the emblem covers nothing: " + name);
+                    Check(compass > 1.0f || Near(at.w, 84 * k), "at its full size beside a compass of the stock size: " + name);
+                    Check(at.x < 390 * k, "and beside the compass, left of the bars: " + name);
+                }
+    {
+        const Rect in{0, 0, 400, 100};
+        Check(Same(ClearSpot(in, 80, 40, 8, {Rect{}, Rect{}}), Rect{0, 20, 80, 80}), "with the compass off, the left end of the dock");
+        Check(ClearSpot(in, 80, 40, 8, {Rect{0, 0, 400, 100}}).w == 0, "no room, no emblem");
+    }
+
     if (failures == 0)
         std::printf("dock geometry: ok\n");
     return failures == 0 ? 0 : 1;

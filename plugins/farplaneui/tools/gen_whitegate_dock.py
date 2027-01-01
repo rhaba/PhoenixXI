@@ -19,6 +19,7 @@ TEAL_LO, TEAL_FILL, TEAL, TEAL_HI = 0x0C4F4A, 0x10746D, 0x13847C, 0x2BB3A7
 SAFFRON_LO, SAFFRON, SAFFRON_HI, GOLD = 0xB97F1E, 0xE9A52B, 0xF5B94A, 0xFFCF6B
 PLASTER, CREAM, MUTED, FAINT = 0xF3E8D2, 0xF8F0E0, 0xCBB8CC, 0x7C6586
 DANGER, GREEN, BLUE = 0xFF4D6D, 0x7CC9A0, 0x5FA8E8
+WINE_LO, WINE, WINE_HI = 0x6E1430, 0x9C1E44, 0xB62A54  # the button that throws something away
 
 
 # ---- Drawing -------------------------------------------------------------------------------------------------------
@@ -164,7 +165,7 @@ def loot(k):
     for s in STATES:
         # 48 x 26 cut 13 px from each side: the arch is as round as that allows.
         out[f"loot/btn_outline_{s}"] = finish(dark_button(48, 26, k, s, ARCH(12))[0], s)
-        for name, folder, lo, mid, hi in (("primary", "loot", SAFFRON_LO, SAFFRON, SAFFRON_HI), ("danger", "craft", 0x6E1430, 0x9C1E44, 0xB62A54)):
+        for name, folder, lo, mid, hi in (("primary", "loot", SAFFRON_LO, SAFFRON, SAFFRON_HI), ("danger", "craft", WINE_LO, WINE, WINE_HI)):
             fill = {"normal": mid, "hover": hi, "pressed": lo, "disabled": PANEL_LO}[s]
             edge = FAINT if s == "disabled" else mix(fill, CREAM, 0.3)
             out[f"{folder}/btn_{name}_{s}"] = finish(box(48, 26, k, ARCH(12), fill, [(edge, 1)]), s)

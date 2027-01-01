@@ -35,7 +35,9 @@ auto main() -> int
     Check(Since(336, 338).size() == 4, "skipping 3.37 shows both versions' notes");
     Check(Since(338, 339).size() == 3, "an update from 3.38 shows only 3.39's");
     Check(Since(337, 339).size() == 4, "skipping 3.38 shows both versions' notes");
-    Check(Since(339, 340).empty(), "a version with no notes shows nothing");
+    Check(Since(339, 340).size() == 2, "an update from 3.39 shows only 3.40's");
+    Check(Since(338, 340).size() == 5, "skipping 3.39 shows both versions' notes");
+    Check(Since(340, 341).empty(), "a version with no notes shows nothing");
     Check(Since(0, 334).empty(), "an older build does not show newer notes");
     // This build's own notes exist: a release that forgets them shows no tour.
     Check(!Since(Code(farplaneui::kPluginVersion) - 1, Code(farplaneui::kPluginVersion)).empty(), "this version has notes");

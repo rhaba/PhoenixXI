@@ -5,7 +5,7 @@
 
 | Version | Status | Reviewed by | Notes |
 |---|---|---|---|
-| 3.39 (released 2026-12-29) | Approved 2026-12-04 | Phoenix staff | The approval covers FarplaneUI as a whole, updates included. |
+| 3.40 (released 2027-01-01) | Approved 2026-12-04 | Phoenix staff | The approval covers FarplaneUI as a whole, updates included. |
 
 **Author:** Spongeh, building on the work of the XIUI creators (special thanks to Shuu for the idea of packaging many UI
 elements into a single load). **Program:** Ashita v4 plugin (C++). **Type:** UI replacement.
@@ -23,13 +23,13 @@ part it replaces, and puts them back when it unloads. What changed in each versi
 
 ## Install
 
-Download it from the [3.39 release](https://github.com/rhaba/PhoenixXI/releases/tag/farplaneui-v3.39):
+Download it from the [3.40 release](https://github.com/rhaba/PhoenixXI/releases/tag/farplaneui-v3.40):
 
-- **`FarplaneUI-Setup-3.39.exe`**, the installer. It finds your PhoenixXI folder and sets everything up. It isn't
+- **`FarplaneUI-Setup-3.40.exe`**, the installer. It finds your PhoenixXI folder and sets everything up. It isn't
   code-signed yet, so Windows may warn you about it; `SHA256SUMS.txt` in the release has its SHA-256.
-- **`FarplaneUI-3.39.zip`**, the same files to copy by hand. `INSTALL.txt` inside has the steps.
+- **`FarplaneUI-3.40.zip`**, the same files to copy by hand. `INSTALL.txt` inside has the steps.
 
-This folder is the source of version 3.39. It has no DLL, and leaves out some files the downloads carry, because
+This folder is the source of version 3.40. It has no DLL, and leaves out some files the downloads carry, because
 they come from the game or from other people's add-ons:
 
 - the Ember Glass DAT overlay (modified game files)
@@ -96,6 +96,6 @@ Both are plain HTTPS downloads that send nothing about you or your character:
 
 ### Files
 
-`SHA256SUMS` lists the SHA-256 of all 2961 files here except this page. Its own SHA-256 is `5de109fa8c428a1def1c7572f58b15180c52ad3c8a2c184ddf45f7b41a9063d4`.
+`SHA256SUMS` lists the SHA-256 of all 3612 files here except this page. Its own SHA-256 is `77bc2da8c2f2aaf101468a54d52f84992a2f75555b9c8c029c07cf92e908a79e`.
 
-`FarplaneUI.dll` 3.39, from either download, is `539879140dcafcc4b917a84092cd89534df83da8a01067cbaddd214ae194d878`.
+`FarplaneUI.dll` 3.40, from either download, is `1cec38c74f6f1be86b1650e85ac055e50c0c8d784d7646a79fa897193bc0dec8`.

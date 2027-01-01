@@ -132,7 +132,7 @@ void Store::DrawPopover(Pen* dl, const Input& in) {
     for (auto& n : names) {
         const ImVec2 ra(a_.x + 10 * k, y), rb(b_.x - 10 * k, y + rowH); const bool act = n == active_;
         if (act) st::DrawGlow(dl, ra, rb, 8 * k, st::kEmberHot, 0.25f);
-        dl->AddRectFilled(ra, rb, act ? st::WithAlpha(st::kEmber, 0.16f) : st::RGBA(11, 13, 28, 215), 8 * k);
+        dl->AddRectFilled(ra, rb, act ? st::WithAlpha(st::kEmber, 0.16f) : st::Ground(st::RGBA(11, 13, 28, 215)), 8 * k);
         dl->AddRect(ra, rb, act ? st::WithAlpha(st::kEmber, 0.9f) : st::Alloy(0.5f, 0.35f), 8 * k);
         std::string up = n; for (auto& ch : up) ch = (char)std::toupper((unsigned char)ch);
         st::DrawText(dl, ImVec2(ra.x + 12 * k, y + 15 * k), up.c_str(), fh, 12.5f * k, act ? st::kEmberHot : st::kIvory, "lm", false, 0.09f);

@@ -90,7 +90,7 @@ bool Button(const G& g, float x, float y, float w, float h, const char* label, B
     const Tex& bt = GetTex().btn[bk < 0 ? 0 : bk][!enabled ? 3 : (down ? 2 : (hov ? 1 : 0))];
     if (bk >= 0 && bt.id) {                                                 // baked: textures/loot/btn_*, textures/craft/btn_danger_*
         ThreeSliceH(g, bt, a, b);
-        txt = kind == Btn::Primary ? (hov ? RGBA(255, 255, 255) : kIvory) : (kind == Btn::Danger ? RGBA(0xFF, 0xC2, 0xB4) : (hov ? Alloy(0.92f) : Alloy(0.78f)));
+        txt = kind == Btn::Primary ? (ember::T().accentInk ? kOnEmber : hov ? RGBA(255, 255, 255) : kIvory) : (kind == Btn::Danger ? RGBA(0xFF, 0xC2, 0xB4) : (hov ? Alloy(0.92f) : Alloy(0.78f)));
         al = enabled ? 1.f : 0.55f;
     } else switch (kind) {
         case Btn::Primary: {

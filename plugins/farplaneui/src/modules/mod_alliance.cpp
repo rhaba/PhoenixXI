@@ -170,7 +170,7 @@ namespace farplaneui
         {
             const float w = 230.0f, lineH = gui->GetTextLineHeight();
             const uint32_t current = tgt != nullptr ? tgt->GetTargetIndex(tgt->GetIsSubTargetActive() != 0 ? 1u : 0u) : 0;
-            gui->TextColored(ToVec4(Rgba{art::amber.r, art::amber.g, art::amber.b, 0.6f}), "Alliance %d", which + 2);
+            gui->TextColored(ember::Ink(Rgba{art::amber.r, art::amber.g, art::amber.b, 0.6f}), "Alliance %d", which + 2);
             for (const auto& m : rows)
             {
                 const ImVec2 top = gui->GetCursorScreenPos();
@@ -178,11 +178,11 @@ namespace farplaneui
                 if (m.targetIndex != 0 && m.targetIndex == current)
                     ui::ImageAt(gui, ctx.white, ImVec2(top.x - 4, top.y - 2), ImVec2(w + 8, rowH), ImVec2(0, 0), ImVec2(1, 1), art::gold_hi, 0.12f);
                 // name .... job   TP
-                gui->TextColored(ToVec4(m.away ? Rgba{0.6f, 0.6f, 0.65f, 1} : Rgba{0.96f, 0.95f, 0.9f, 1}), "%s", m.name.c_str());
+                gui->TextColored(ember::Ink(m.away ? Rgba{0.6f, 0.6f, 0.65f, 1} : Rgba{0.96f, 0.95f, 0.9f, 1}), "%s", m.name.c_str());
                 char right[48]{};
                 ::sprintf_s(right, "%s  %u", m.job.c_str(), m.tp);
                 gui->SameLine(w - gui->CalcTextSize(right).x);
-                gui->TextColored(ToVec4(m.tp >= 1000 ? art::ember : Rgba{art::amber.r, art::amber.g, art::amber.b, 0.8f}), "%s", right);
+                gui->TextColored(ember::Ink(m.tp >= 1000 ? art::ember : Rgba{art::amber.r, art::amber.g, art::amber.b, 0.8f}), "%s", right);
                 const ImVec2 bp(top.x, top.y + lineH + 2.0f);
                 if (m.away)
                 {
@@ -198,7 +198,7 @@ namespace farplaneui
                     char hpText[16]{};
                     ::sprintf_s(hpText, "%u", m.hp);
                     gui->SetCursorScreenPos(ImVec2(bp.x + w - gui->CalcTextSize(hpText).x, bp.y + 5.0f - lineH * 0.5f));
-                    gui->TextColored(ToVec4(hex(hptext::Color(hp))), "%s", hpText);
+                    gui->TextColored(ember::Ink(hex(hptext::Color(hp))), "%s", hpText);
                 }
                 gui->SetCursorScreenPos(top);
                 gui->PushID(static_cast<int>(&m - rows.data()));

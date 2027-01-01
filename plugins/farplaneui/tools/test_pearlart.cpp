@@ -1,4 +1,4 @@
-// Tests for src/pearlart.hpp: the pearl shows its linkshell's colour, whatever the colour, in a setting that doesn't change.
+// Tests for src/pearlart.hpp: the pearl shows its linkshell's colour, whatever the colour, and has its notch.
 #include "pearlart.hpp"
 
 #include <cstdio>
@@ -31,12 +31,11 @@ int main()
             }
         check(fits, "every pixel is a colour: " + name);
         check(pa::At(-0.99f, -0.99f, rgb).a == 0.0f && pa::At(0.99f, 0.99f, rgb).a == 0.0f, "clear corners: " + name);
-        const auto lamp = pa::At(-0.225f, -0.27f, rgb);
-        check(lamp.r > 0.9f && lamp.g > 0.9f && lamp.b > 0.9f, "a white light on it: " + name);
-        const auto ring = pa::At(-0.52f, -0.65f, rgb);
-        check(ring.a > 0.9f && ring.r > ring.g && ring.g > ring.b && ring.r > 0.8f, "a gold setting: " + name);
+        check(pa::At(0.86f, -0.40f, rgb).a == 0.0f && pa::At(-0.80f, -0.10f, rgb).a > 0.9f, "a notch in its right side only: " + name);
+        const auto lamp = pa::At(-0.32f, -0.40f, rgb), across = pa::At(0.32f, 0.40f, rgb);
+        check(lamp.r > 0.7f && lamp.g > 0.7f && lamp.b > 0.7f && lamp.g > across.g, "a light on it: " + name);
     }
-    // The ball's middle: the linkshell's colour, not the ring's or the light's.
+    // The ball's middle: the linkshell's colour, not the light's.
     const auto teal = pa::At(0.05f, 0.05f, 0x2FCFDF), red = pa::At(0.05f, 0.05f, 0xE02020);
     check(teal.b > teal.r + 0.3f && teal.g > teal.r + 0.3f, "teal is teal");
     check(red.r > red.b + 0.4f && red.r > red.g + 0.4f, "red is red");

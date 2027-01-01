@@ -63,6 +63,7 @@ struct Textures {
     ImTextureID keycap = 0;        // keycap_9slice          24x24 slice 7
     ImTextureID resizeGrip = 0;    // resize_grip            12x12 (white mask; rotate via UVs)
     ImTextureID tourArrow[4] = {}; // up, down, left, right  16x10 / 10x16 (white mask)
+    ImTextureID tourPicture = 0;   // 1024x256, six times as wide as tall: along the top of the first card, in themes with a scene
     ImTextureID tourRing = 0;      // 48x48 (white mask)
     ImTextureID tourDotOn = 0, tourDotOff = 0;   // 6x6
     ImTextureID queuePip = 0;      // 8x8

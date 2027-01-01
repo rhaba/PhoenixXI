@@ -23,6 +23,8 @@
         4. deploys the site (npm run deploy)
         5. checks that https://farplane.org/api/farplaneui/latest reports the new version
     The previous download stays in R2; the script prints the command that deletes it once the new one is confirmed.
+    It doesn't touch the public PhoenixXI repository, which needs every release too: it prints those steps at the end
+    (docs\releasing.md).
 
     Signing (Microsoft Artifact Signing, formerly Trusted Signing; see docs\signing.md for the one-time setup):
         plugins\FarplaneUI.dll, the installer and its uninstaller are Authenticode-signed and timestamped, so
@@ -340,3 +342,8 @@ if ($oldKey -and $oldKey -ne $key) {
     Write-Host "`nThe previous download is still in R2. Once the new one is checked, delete it (from $SiteDir):"
     Write-Host "  npx wrangler r2 object delete farplane-media/$oldKey --remote"
 }
+
+Write-Host "`nNot finished yet: the public PhoenixXI repository needs $version too (docs\releasing.md, step 3). In its clone:" -ForegroundColor Yellow
+Write-Host "  python tools/publish_farplaneui.py `"$root`" $(git rev-parse --short HEAD) $Released $($dllSha.ToLower())"
+Write-Host "  python tools/farplaneui_zip.py `"$stage`" $version <output folder>"
+Write-Host "Then push, and create the release farplaneui-v$version with $setupName, the ZIP and SHA256SUMS.txt."

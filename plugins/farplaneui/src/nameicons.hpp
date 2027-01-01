@@ -1,9 +1,10 @@
-// FarplaneUI - the icons the game puts around a name, as our own badges (pure, tested headless by tools/test_nameicons.cpp).
+// FarplaneUI - the icons the game puts around a name, and our own badges for them (pure, tested headless by tools/test_nameicons.cpp).
 //
 // The game writes a name with its icons as single bytes of 0x80 and up around the letters: the linkshell's pearl, away,
 // looking for a party and so on. Split() takes the letters and the icons apart; Of() says what FarplaneUI draws for each.
 // What each byte looks like was seen in the game (all of 0x8E to 0xB1, drawn by its own name routine), and when it is
-// used was read in our own disassembly of the routine that writes the names (FFXiMain RVA 0x97500).
+// used was read in our own disassembly of the routine that writes the names (FFXiMain RVA 0x97500). Its place in the game's
+// picture is from the table beside that picture in ROM\0\1.DAT, which has one for each byte from 0x8F to 0xAD.
 #pragma once
 
 #include <array>
@@ -17,7 +18,7 @@ namespace farplaneui::nameicons
         Disc,
         Square,
         Shield,
-        Pearl, // the linkshell's, drawn by pearlart.hpp in its own colour
+        Pearl, // the linkshell's, in its own colour: the game's picture (gameicons.hpp), or pearlart.hpp's
         Leaf,  // two leaves in a V: a new adventurer
         Star,
         Bag,
@@ -31,52 +32,55 @@ namespace farplaneui::nameicons
         uint32_t rgb;      // 0: the colour the game gives with the name (the linkshell's)
         const char* glyph; // on it, in cp1252; "" for none
         const char* means; // for the settings page
+        int sheet;         // its place in the game's own picture (gameicons.hpp), which is what is drawn; ours if that can't be read
     };
 
+    inline constexpr uint8_t kPearl = 0x92; // the linkshell's
     inline constexpr Icon kIcons[] = {
-        {0x8E, Shape::Disc, 0x4a4fc4, "P", "PlayOnline"},
-        {0x8F, Shape::Disc, 0xd8402c, "\x96", "disconnected"},
-        {0x90, Shape::Disc, 0x5b8fbd, "\x85", "away"},
-        {0x91, Shape::Disc, 0x3f9a4c, "!", "looking for a party"},
-        {0x92, Shape::Pearl, 0, "", "linkshell, in its colour"},
-        {0x93, Shape::Leaf, 0xd9d23a, "", "new adventurer"},
-        {0x94, Shape::Shield, 0x8d8f96, "", "in a duel or match"},
-        {0x95, Shape::Disc, 0x4a4fc4, "P", "PlayOnline"},
-        {0x96, Shape::Square, 0xc23a30, "GM", "Game Master"},
-        {0x97, Shape::Square, 0xc23a30, "GM", "Game Master"},
-        {0x98, Shape::Square, 0xc23a30, "GM", "Game Master"},
-        {0x99, Shape::Square, 0xc23a30, "GM", "Game Master"},
-        {0x9C, Shape::Bag, 0xb98a4e, "", "bazaar"},
-        {0x9D, Shape::Disc, 0xc8443a, "!", "party looking for members"},
-        {0x9E, Shape::Square, 0xc23a30, "S", "San d'Oria"},
-        {0x9F, Shape::Square, 0x3f62c0, "B", "Bastok"},
-        {0xA0, Shape::Square, 0x5c9a3a, "W", "Windurst"},
-        {0xA1, Shape::Disc, 0xd8402c, "?", "wants help"},
-        {0xA2, Shape::Disc, 0x3f8fae, "M", "mentor"},
-        {0xA3, Shape::Shield, 0x3f72b8, "", "blue team"},
-        {0xA4, Shape::Shield, 0x5c9a3a, "", "green team"},
-        {0xA5, Shape::Disc, 0x9a5a34, "", "carries the stone"},
-        {0xA6, Shape::Square, 0xb3202c, "", "red team"},
-        {0xA7, Shape::Square, 0x2c34b0, "", "blue team"},
-        {0xA8, Shape::Disc, 0xc79a34, "Lv", "level sync"},
-        {0xAA, Shape::Star, 0xe8b93a, "", "star"},
-        {0xAB, Shape::Disc, 0x7f7ac4, "Mo", "monstrosity"},
-        {0xAE, Shape::Square, 0xc23a30, "GM", "Game Master"},
-        {0xAF, Shape::Square, 0xc23a30, "GM", "Game Master"},
-        {0xB0, Shape::Square, 0xc23a30, "GM", "Game Master"},
-        {0xB1, Shape::Disc, 0x3f8fae, "M", "mentor"},
+        {0x8E, Shape::Disc, 0x4a4fc4, "P", "PlayOnline", 0},
+        {0x8F, Shape::Disc, 0xd8402c, "\x96", "disconnected", 1},
+        {0x90, Shape::Disc, 0x5b8fbd, "\x85", "away", 2},
+        {0x91, Shape::Disc, 0x3f9a4c, "!", "looking for a party", 3},
+        {kPearl, Shape::Pearl, 0, "", "linkshell, in its colour", 8},
+        {0x93, Shape::Leaf, 0xd9d23a, "", "new adventurer", 25},
+        {0x94, Shape::Shield, 0x8d8f96, "", "in a duel or match", 7},
+        {0x95, Shape::Disc, 0x4a4fc4, "P", "PlayOnline", 0},
+        {0x96, Shape::Square, 0xc23a30, "GM", "Game Master", 17},
+        {0x97, Shape::Square, 0xc23a30, "GM", "Game Master", 17},
+        {0x98, Shape::Square, 0xc23a30, "GM", "Game Master", 17},
+        {0x99, Shape::Disc, 0xd8605c, "", "red triangle", 26},
+        {0x9A, Shape::Disc, 0x7a5638, "", "treasure chest", 24},
+        {0x9B, Shape::Disc, 0xc99a74, "", "open hands", 10},
+        {0x9C, Shape::Bag, 0xb98a4e, "", "bazaar", 11},
+        {0x9D, Shape::Disc, 0xc8443a, "!", "party looking for members", 27},
+        {0x9E, Shape::Square, 0xc23a30, "S", "San d'Oria", 4},
+        {0x9F, Shape::Square, 0x3f62c0, "B", "Bastok", 5},
+        {0xA0, Shape::Square, 0x5c9a3a, "W", "Windurst", 6},
+        {0xA1, Shape::Disc, 0xd8402c, "?", "wants help", 9},
+        {0xA2, Shape::Disc, 0x3f8fae, "M", "mentor", 21},
+        {0xA3, Shape::Shield, 0x3f72b8, "", "blue team", 13},
+        {0xA4, Shape::Shield, 0x5c9a3a, "", "green team", 12},
+        {0xA5, Shape::Disc, 0x9a5a34, "", "carries the stone", 14},
+        {0xA6, Shape::Square, 0xb3202c, "", "red team", 30},
+        {0xA7, Shape::Square, 0x2c34b0, "", "blue team", 31},
+        {0xA8, Shape::Disc, 0xc79a34, "Lv", "level sync", 22},
+        {0xA9, Shape::Shield, 0x8d8f96, "", "sword and shield", 18},
+        {0xAA, Shape::Star, 0xe8b93a, "", "star", 15},
+        {0xAB, Shape::Disc, 0x7f7ac4, "Mo", "monstrosity", 19},
+        {0xAC, Shape::Disc, 0x3f9a4c, "!", "looking for a party, with a star", 3},
+        {0xAD, Shape::Star, 0xe8b93a, "", "star", 15},
+        {0xAE, Shape::Square, 0xc23a30, "GM", "Game Master", 17},
+        {0xAF, Shape::Square, 0xc23a30, "GM", "Game Master", 17},
+        {0xB0, Shape::Square, 0xc23a30, "GM", "Game Master", 17},
+        {0xB1, Shape::Disc, 0x3f8fae, "M", "mentor", 21},
     };
-    // For one of the game's icons the table has no meaning for: something is shown, so it isn't lost.
-    inline constexpr Icon kUnknown{0, Shape::Disc, 0x8a8f9c, "", "another of the game's icons"};
-    inline constexpr uint8_t kFirst = 0x8E, kLast = 0xB1; // the game's name icons
-
     // nullptr for a byte that is no icon.
     [[nodiscard]] constexpr auto Of(uint8_t code) -> const Icon*
     {
         for (const Icon& i : kIcons)
             if (i.code == code)
                 return &i;
-        return code >= kFirst && code <= kLast ? &kUnknown : nullptr;
+        return nullptr;
     }
 
     // The linkshell's colour as the game keeps it: 0x00BBGGRR, no opacity. As 0xRRGGBB.

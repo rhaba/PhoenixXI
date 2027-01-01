@@ -274,6 +274,7 @@ namespace farplaneui
                                    ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground;
         if (gui->Begin("##fpui_combattext", nullptr, f))
         {
+            const ember::OverWorld world;
             const Rgba outline = ember::Hex(0x101324dc);
             // Numbers in Oxanium Bold, labels (CRIT, MB, weapon skills) in Cinzel caps with tracking: the dock's faces.
             // ImGui can't blur, so the outline and the aura are faint copies of the text around it:

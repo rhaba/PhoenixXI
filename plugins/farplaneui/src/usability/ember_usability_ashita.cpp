@@ -4,12 +4,14 @@
 //
 // The plugin calls:
 //   usab_ashita::Install(core, &usability)       in Initialize, after rail panels + Usability::Init
-//   usab_ashita::Frame(core, in, ctx)            once per frame BEFORE usability.Update (fills in.chatOpen, keys, login/job/party/debuff)
+//   usab_ashita::Frame(core, in, ctx, drawn)     once per frame BEFORE usability.Update (fills in.chatOpen, keys, login/job/party/debuff)
 //   usab_ashita::OnIncomingPacket(packet, now, context) from HandleIncomingPacket (does not block anything)
 //   usab_ashita::Uninstall(core)                  in Release (also calls usability.OnUnload)
 #ifdef EMBER_USABILITY_ASHITA
 
 #include "ember_usability.h"
+#include "loginwatch.hpp"
+#include "overlaykeys.hpp"
 #include "packets.hpp"
 #include "partydeath.hpp"
 
@@ -27,9 +29,10 @@ std::atomic<int>  g_escPending{0};    // keyboard hook -> frame (VERIFY which th
 std::atomic<bool> g_blockEscUp{false};
 std::atomic<bool> g_wantsEsc{false};  // published by Frame(), read by the hook
 std::atomic<bool> g_chatOpen{false};
+std::atomic<bool> g_drawn{false};     // FarplaneUI is on the screen this frame
 std::atomic<int>  g_keys{0};          // bit 0 L, 1 R, 2 U, 3 D, 4 Enter (edge, consumed by Frame)
 
-session::CharKey  g_char;
+CharacterWatch    g_characters;
 bool              g_loggedIn = false;
 uint8_t           g_lastJob = 0;
 PartyDeaths       g_deaths;
@@ -52,12 +55,12 @@ BOOL __stdcall KeyboardCb(WPARAM w, LPARAM l, bool /*blocked*/) {
     const bool up = (l & 0x80000000) != 0;
     if (g_chatOpen.load()) return FALSE;            // typing: never steal keys
     if (w == VK_ESCAPE) {
-        if (!up && g_wantsEsc.load()) { g_escPending.fetch_add(1); g_blockEscUp = true; return TRUE; }
+        if (!up && TakesKeys(g_drawn.load(), false, g_wantsEsc.load())) { g_escPending.fetch_add(1); g_blockEscUp = true; return TRUE; }
         if (up && g_blockEscUp.exchange(false)) return TRUE;   // swallow the matching key-up too
         return FALSE;                               // none of ours is open: the game keeps Esc
     }
     // Arrow / Enter edges only matter while edit mode or the tour is up; the game keeps them otherwise.
-    if (!up && g_u && (g_u->editor.Active() || g_u->tour.Active())) {
+    if (!up && g_u && TakesKeys(g_drawn.load(), false, g_u->editor.Active() || g_u->tour.Active())) {
         int bit = -1;
         switch (w) { case VK_LEFT: bit = 0; break; case VK_RIGHT: bit = 1; break; case VK_UP: bit = 2; break; case VK_DOWN: bit = 3; break; case VK_RETURN: bit = 4; break; default: break; }
         if (bit >= 0) { g_keys.fetch_or(1 << bit); return TRUE; }
@@ -104,14 +107,16 @@ void Uninstall(IAshitaCore* core) {
     g_u = nullptr; g_core = nullptr;
     g_loggedIn = false;
     g_lastJob = 0;
-    g_char = {};
+    g_characters = {};
     g_deaths.Forget();
     for (auto& x : g_lastIcons) x = -1;
 }
 
 // Fills the platform half of Input and drives the event helpers. Call before usability.Update(in).
-void Frame(IAshitaCore* core, Input& in, profiles::Context& ctx) {
+void Frame(IAshitaCore* core, Input& in, profiles::Context& ctx, bool drawn) {
     if (!g_u || !core) return;
+    g_drawn = drawn;
+    if (!drawn) DropMouse(in);
     auto* chat = core->GetChatManager();
     in.chatOpen = chat && chat->IsInputOpen() != 0;            // VERIFY: true only while the input line is open
     g_chatOpen = in.chatOpen;
@@ -126,9 +131,10 @@ void Frame(IAshitaCore* core, Input& in, profiles::Context& ctx) {
     if (party == nullptr || player == nullptr || res == nullptr) { g_wantsEsc = g_u->WantsEsc(); return; }
 
     // Login: the name / server id become valid a few frames after 0x00A. VERIFY GetLoginStatus value for "in game" (2).
-    if (!g_loggedIn && player->GetLoginStatus() == 2) {
+    // Every new character, not only the first: the last one's layout would be saved over the next one's.
+    if (player->GetLoginStatus() == kInWorld) {
         session::CharKey c{ party->GetMemberName(0) ? party->GetMemberName(0) : "", party->GetMemberServerId(0) };
-        if (c.Valid()) { g_char = c; g_loggedIn = true; g_u->OnLogin(c, in.now); }
+        if (c.Valid() && g_characters.CameIn(kInWorld, c.serverId)) { g_loggedIn = true; g_lastJob = 0; g_u->OnLogin(c, in.now); }
     }
 
     // Context for /fpui layout shorthands and auto rules.

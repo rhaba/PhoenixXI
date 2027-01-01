@@ -72,7 +72,7 @@ namespace farplaneui
 
     void CompassModule::Render(Context& ctx, host::Gui* gui)
     {
-        ctx.compassTop = 0;
+        ctx.compassTop = 0, ctx.compassRose = Rect{}, ctx.compassRibbon = Rect{};
         if (!show_)
             return;
         const float w = 150.0f * scale_, rxFull = 52.0f * scale_, ryFull = 26.0f * scale_;
@@ -85,6 +85,9 @@ namespace farplaneui
         const float x = (ctx.layout.chat.valid() ? ctx.layout.chat.x : 8.0f) + offsetX_;
         const float y = (ctx.layout.chat.valid() ? ctx.layout.chat.y - ctx.layout.frameRise : ctx.layout.screenH * 0.7f) - h - 8.0f + offsetY_;
         ctx.compassTop = y; // game boxes lifted off the dock stop above this (mod_cmdmenu)
+        // Its letters stand half outside the ring. At its full size while it folds, so nothing beside it moves.
+        if (showCompass_)
+            ctx.compassRose = Rect{x + w * 0.5f - rxFull - lineH * 0.5f, y, rxFull * 2.0f + lineH, h - clockH};
         gui->SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
         gui->SetNextWindowSize(ImVec2(ctx.layout.screenW, ctx.layout.screenH), ImGuiCond_Always);
         gui->SetNextWindowBgAlpha(0.0f);
@@ -318,6 +321,7 @@ namespace farplaneui
                             pillX = std::max(4.0f, pillX - shift);
                     }
                 }
+                ctx.compassRibbon = Rect{pillX, py, total, pillH};
                 if (!ember::RibbonFrame(ctx, gui, ImVec2(pillX, py), ImVec2(total, pillH))) // Modern: the supplied ribbon
                     ember::RoundRect(gui, ImVec2(pillX, py), ImVec2(total, pillH), ember::T().glass, ember::T().edge, pillH * 0.5f, 1.0f);
                 const ImVec2 m = gui->GetIO().MousePos;

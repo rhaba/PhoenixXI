@@ -10,6 +10,7 @@
 #include "cfgui.hpp"
 #include "pad.hpp"
 #include "modules/common.hpp"
+#include "daytheme.hpp"
 #include "dockgeometry.hpp"
 #include "ember.hpp"
 #include "ember_rail.h"
@@ -17,6 +18,7 @@
 #include "usability/usab_host.hpp"
 #include "panelswitch.hpp"
 #include "version.hpp"
+#include "worldinfo.hpp"
 #include "cfgrecorder.hpp"
 #include "iniwriter.hpp"
 
@@ -228,6 +230,28 @@ namespace farplaneui
         textures_.Redirect("ember_dock\\", ember::DockThemeFolder(theme));
     }
 
+    void plugin::ChooseDockTheme(const ember::DockTheme theme)
+    {
+        chosenTheme_ = theme;
+        themeByHour_ = false;
+        ApplyDockTheme(theme);
+    }
+
+    auto plugin::DayPairText(void) const -> std::string
+    {
+        const auto& pair = ember::PairOf(chosenTheme_);
+        return std::string(ember::DockThemeLabel(pair.day)) + " by day, " + ember::DockThemeLabel(pair.night) + " by night";
+    }
+
+    void plugin::FollowTheHour(void)
+    {
+        if (themeByHour_)
+            if (const auto theme = ember::ThemeAtHour(chosenTheme_, worldinfo::VanaHour(static_cast<double>(mod::EarthTime()))); theme != ember::CurrentDockTheme())
+                ApplyDockTheme(theme);
+        // Menus, tooltips and plain windows go with the panels: ink on paper in a light theme.
+        ctx_.palette = ember::Light() ? &kPaperColours : &kThemes[kDefaultTheme];
+    }
+
     void plugin::LoadAll(void)
     {
         SharedIniWriter().Drain(5000); // a reload reads the file: let queued changes reach it first
@@ -249,9 +273,12 @@ namespace farplaneui
                 ember::ColourSetting& s = ember::TextSetting(theme, role);
                 s.custom = ui::HexToColor(ui::GetS(cfg, kAlias, "layout", TextKey(theme, role).c_str(), ""), s.colour);
             }
+        ember::ShowPainting() = cfg->GetBool(kAlias, "layout", "dockPainting", true);
+        ember::ShowMapRing()  = cfg->GetBool(kAlias, "layout", "mapRing", true);
         ember::DockTheme look = ember::DockTheme::Ember;
         ember::ParseDockTheme(ui::GetS(cfg, kAlias, "layout", "dockTheme", "ember"), look); // unknown: Ember
-        ApplyDockTheme(look);
+        ChooseDockTheme(look);
+        themeByHour_ = cfg->GetBool(kAlias, "layout", "themeByHour", false);
         ember::UseDockLayout(ember::SavedDockLayout(ui::GetS(cfg, kAlias, "layout", "dockLayout", ""), look));
         cfg::LoadCards(ui::GetS(cfg, kAlias, "config", "collapsedCards", "").c_str()); // settings cards left collapsed
         ember::rail::Install();
@@ -306,7 +333,10 @@ namespace farplaneui
         ui::SetF(cfg, kAlias, "layout", "chatWidth", chatWidth_);
         ui::SetB(cfg, kAlias, "layout", "emberDock", ember::On());
         ui::SetF(cfg, kAlias, "layout", "dockSize", ember::T().dockH);
-        cfg->SetValue(kAlias, "layout", "dockTheme", ember::DockThemeName(ember::CurrentDockTheme()));
+        cfg->SetValue(kAlias, "layout", "dockTheme", ember::DockThemeName(chosenTheme_));
+        ui::SetB(cfg, kAlias, "layout", "themeByHour", themeByHour_);
+        ui::SetB(cfg, kAlias, "layout", "dockPainting", ember::ShowPainting());
+        ui::SetB(cfg, kAlias, "layout", "mapRing", ember::ShowMapRing());
         cfg->SetValue(kAlias, "layout", "dockLayout", ember::DockLayoutName(ember::CurrentDockLayout()));
         for (int th = 0; th < ember::kDockThemes; ++th)
             for (int r = 0; r < ember::kTextRoles; ++r)
@@ -689,6 +719,8 @@ namespace farplaneui
     {
         if (mask_ == nullptr)
             return false;
+        if (loggedOut_)
+            return true;
         if (mask_->settings.hideInCutscenes && InCutscene())
             return true;
         return mask_->settings.hideOnMap && mod::MapOnScreen();
@@ -730,7 +762,7 @@ namespace farplaneui
         // compass and its ribbon, and ends before the party frame, its three bars narrowed to fit (to no less than
         // ember::modern::statusRowMinFit).
         // Where even that does not fit (a narrow screen), it moves left rather than run into the party.
-        // Otherwise it is centred on the screen.
+        // Otherwise it is centred on the screen, and a larger UI's bars are narrowed to keep it off the compass.
         float x0 = fl((L.screenW - row) * 0.5f);
         if (L.partyFrame.w > 0.0f)
         {
@@ -745,6 +777,13 @@ namespace farplaneui
                 row = tw + gap + vw + gap + xw;
                 x0 = std::max(L.dock.x, std::min(x0, fl(frameX - gap - row)));
             }
+        }
+        else if (ember::On())
+        {
+            const float k = ember::dockgeo::CentredRowFit(tw + vw + xw, 2 * gap, 1134.0f * scale, L.screenW,
+                L.chat.x + ember::modern::statusRowStart * scale, ember::modern::statusRowMinFit);
+            tw = fl(tw * k), vw = fl(vw * k), xw = fl(xw * k);
+            x0 = fl((L.screenW - (tw + gap + vw + gap + xw)) * 0.5f);
         }
         // floor(anchor - S(61)), not floor(anchor - floor(S(61))). dock.y is already scaled.
         // A larger UI's bars are taller: they grow upward, or they would cover the dock's top.
@@ -768,7 +807,8 @@ namespace farplaneui
                                             std::fabs(thL - 46.0f) >= 0.5f);
             // Height stays the row height. A saved drag moves x/y and can change width.
             if (edited)
-                L.targetbar = Rect{fl(tx * scale), fl(ty * scale), std::max(1.0f, fl(twL * scale * fit)), h};
+                L.targetbar = ember::dockgeo::KeepOnScreen(Rect{fl(tx * scale), fl(ty * scale), std::max(1.0f, fl(twL * scale * fit)), h},
+                    fl(twL * scale), fl(46.0f * scale), L.screenW, L.screenH, ember::usab::host::EdgeInset(scale));
         }
 
         // Cast bar: same scale. Default sits floor(S(130)) above the row and stays centred on its own width.
@@ -797,7 +837,8 @@ namespace farplaneui
             if (cy + ch > py - minGap)
                 cy = py - minGap - ch;
         }
-        L.castBar = Rect{cx, cy, std::max(1.0f, cw), std::max(1.0f, ch)};
+        L.castBar = ember::dockgeo::KeepOnScreen(Rect{cx, cy, std::max(1.0f, cw), std::max(1.0f, ch)}, fl(lw * scale), fl(40.0f * scale),
+            L.screenW, L.screenH, ember::usab::host::EdgeInset(scale));
 
         // Inner slots. Fonts are floor(token * screen scale); the text-size setting is applied at draw.
         // Track, pad, and the book use the UI scale too, so a larger UI keeps the same rhythm.
@@ -845,34 +886,7 @@ namespace farplaneui
 
     // Ember Dock (incoming/ember_dock/WIRING.md section 2): one glass dock along the bottom,
     // chat | minimap | DPS (bag gauges under it) | party | equipment; the strip panels sit above it.
-    // The Modern layout (first the modern UI mockup's). The party leaves the dock for its own
-    // frame at the bottom right: its bottom level with the dock's, only as tall as its rows (a row per member, growing
-    // upward); its rows under the tab or title, its buff lane still on their left. The dock ends left of it; the
-    // DPS meter takes the room the party and lane leave.
-    void PartyFrameLayout(Layout& L, float ui, float eqW, float laneReserve, float laneGapLeft, float laneGapRight)
-    {
-        const auto& t = ember::T();
-        const auto& f = t.partyFrame;
-        const float M = t.S(t.margin), P = t.S(t.padding), G = t.S(t.gap);
-        const int rows     = std::clamp(PartyModule::Rows(), 1, ember::style::partyRow::membersMax);
-        const float rowH   = std::floor(t.S(f.rowH * ui));
-        const float rowsW  = (t.S(f.w) - 2 * P) * ui;
-        const float frameW = rowsW + 2 * P + laneReserve;
-        L.partyRowH        = rowH;
-        const float frameH = std::floor(t.S(f.rowTop) + static_cast<float>(rows) * rowH + t.S(f.rowBottom));
-        const float bottom = L.dock.y + L.dock.h;
-        L.partyFrame = Rect{L.screenW - M - frameW, bottom - frameH, frameW, frameH};
-        L.party      = Rect{L.partyFrame.x + frameW - P - rowsW, L.partyFrame.y + t.S(f.rowTop), rowsW, static_cast<float>(rows) * rowH};
-        const float rowsH = L.party.h;
-        const float laneL = L.partyFrame.x + P + laneGapLeft;
-        L.buffLane   = Rect{laneL, L.party.y, std::max(0.0f, L.party.x - laneGapRight - laneL), rowsH};
-        // The dock, and what is in it, stop short of the party frame.
-        L.dock.w  = std::max(0.0f, L.partyFrame.x - G - L.dock.x);
-        L.equip.x = L.dock.x + L.dock.w - P - eqW;
-        L.dps.w   = std::max(L.dps.w, L.equip.x - G - L.dps.x);
-        L.inventory.w = L.dps.w;
-    }
-
+    // In the Modern layout (first the modern UI mockup's) the party has its own frame beside it. dockarrange.hpp has the sums.
     void plugin::ComputeEmberLayout(void)
     {
         Layout& L = ctx_.layout;
@@ -880,62 +894,21 @@ namespace farplaneui
         // 1080p is the reference pixel. 1440p is the same 16:9 frame at 4/3, so a size stored here
         // is the same fraction of the screen at both. A length measured on a 1440p screen is stored
         // as measured * 1080/1440, not the raw pixel count.
-        t.scale   = L.screenH / 1080.0f;
-        const float M = t.S(t.margin), P = t.S(t.padding), G = t.S(t.gap);
-        // The theme's tiles: the dock grows upward by their room, and its contents stay where they are.
-        L.tileRoom = std::floor(t.S(t.tileRoom));
-        // The lane is only as wide as the party's icon count. Extra width goes to chat below.
-        const int slots = std::clamp(PartyModule::BuffSlots(), 0, 16);
-        const float laneInnerPx = slots > 0 ? static_cast<float>(slots) * (t.iconSize + t.iconGap) - t.iconGap : 0.0f;
-        const float laneReserve = slots > 0 ? t.S(t.laneGapLeft) + t.S(laneInnerPx) + t.S(t.laneGapRight) : G;
-        // Equipment: four square cells plus the gil row fill the dock's height (any resolution, aspect or dock
-        // height); the width follows. Never smaller than the theme's cell (at a smaller UI, that much smaller), never past 2x it.
-        const float cellGap = t.S(t.cellGap);
-        const auto equipW   = [&](float innerH, float s) {
-            const float cell = std::clamp((innerH - (t.S(t.gilH) + 2.0f) - 3 * cellGap) / 4.0f, t.S(t.cell) * std::min(1.0f, s), t.S(t.cell) * 2.0f);
-            return 4 * cell + 3 * cellGap;
-        };
-        // The width of all but the chat, at UI scale s.
-        const auto fixedW = [&](float s) {
-            const float innerH = t.S(t.dockH * s) - M - 2 * P;
-            return innerH + t.S(t.dpsW * s) + t.S(t.partyW * s) + equipW(innerH, s) + 3 * G + laneReserve + 2 * P + 2 * M;
-        };
-        const float chatMin = t.S(420);
-        // The UI scale sizes the dock and its panels together, so they stay side by side and on the screen.
-        const float ui = ember::dockgeo::FitScale(ember::usab::access::UiScale(),
-            [&](float s) { return fixedW(s) + chatMin <= L.screenW && t.S(t.dockH * s) <= L.screenH * 0.6f; });
-        const float dockY = L.screenH - t.S(t.dockH * ui) - L.tileRoom;
-        L.dock = Rect{M, dockY, L.screenW - 2 * M, L.screenH - dockY - M};
-        const float top = L.dock.y + P + L.tileRoom, ih = L.dock.h - 2 * P - L.tileRoom;
-        const float eqW = equipW(ih, ui), dpsW = t.S(t.dpsW * ui), partyW = t.S(t.partyW * ui);
-        const float chatW = std::max(chatMin, std::min(std::floor(L.screenW * chatWidth_), L.screenW - fixedW(ui)));
-        L.chat      = Rect{L.dock.x + P, top, chatW, ih};
-        L.minimap   = Rect{L.chat.x + L.chat.w + G, top, ih, ih};
-        L.dps       = Rect{L.minimap.x + L.minimap.w + G, top, dpsW, ih};
-        const float invBlock = 2 * t.S(t.invH) + t.S(t.invStackGap); // two stacked gauges
-        L.inventory = Rect{L.dps.x, top + ih - invBlock, L.dps.w, invBlock};
-        L.equip     = Rect{L.dock.x + L.dock.w - P - eqW, top, eqW, ih};
-        L.party     = Rect{L.equip.x - G - partyW, top, partyW, ih};
-        const float laneLeftGap = slots > 0 ? t.S(t.laneGapLeft) : 0.0f;
-        const float laneRight = slots > 0 ? L.party.x - t.S(t.laneGapRight) : L.party.x - G;
-        L.buffLane = Rect{L.dps.x + L.dps.w + laneLeftGap, top, 0, ih};
-        float gap = laneRight - L.buffLane.x;
-        const float want = t.S(laneInnerPx);
-        if (gap > want)
-        {
-            const float extra = gap - want;
-            L.chat.w += extra;
-            L.minimap.x += extra;
-            L.dps.x += extra;
-            L.inventory.x += extra;
-            L.buffLane.x += extra;
-            gap = want;
-        }
-        L.buffLane.w = std::max(0.0f, gap);
-        L.partyFrame = Rect{};
+        t.scale = L.screenH / 1080.0f;
+        ember::dockarrange::Ask ask;
+        ask.screenW = L.screenW, ask.screenH = L.screenH, ask.chatWidth = chatWidth_;
+        ask.ui     = ember::usab::access::UiScale();
+        ask.scales = ember::usab::host::DockScales();
+        ask.slots  = std::clamp(PartyModule::BuffSlots(), 0, 16);
+        // A painting stands on the dock, so its room is only for a dock.
+        ask.artRoom = !(t.painting && ember::CurrentDockLayout() == ember::DockLayout::Panels);
         // A hidden or undocked party has no frame to fill: the dock keeps its stock layout.
-        if (ember::CurrentDockLayout() == ember::DockLayout::Modern && PartyModule::Framed())
-            PartyFrameLayout(L, ui, eqW, laneReserve, slots > 0 ? t.S(t.laneGapLeft) : 0.0f, slots > 0 ? t.S(t.laneGapRight) : G);
+        ask.framed = ember::CurrentDockLayout() == ember::DockLayout::Modern && PartyModule::Framed();
+        ask.rows   = std::clamp(PartyModule::Rows(), 1, ember::style::partyRow::membersMax);
+        const auto placed = ember::dockarrange::Place<Rect>(ask, t);
+        L.dock = placed.dock, L.chat = placed.chat, L.minimap = placed.minimap, L.dps = placed.dps, L.inventory = placed.inventory;
+        L.equip = placed.equip, L.party = placed.party, L.buffLane = placed.buffLane, L.partyFrame = placed.partyFrame;
+        L.partyRowH = placed.partyRowH, L.tileRoom = placed.tileRoom, L.dockUi = placed.ui, L.dockScales = placed.scales;
         // Panels: the dock's panels where the dock had them, each in its own frame, and no dock. The border is half the gap
         // between panels and a little less, so neighbouring frames don't touch.
         L.frameRise  = L.tileRoom;
@@ -1070,7 +1043,7 @@ namespace farplaneui
         if (ember::DockTheme look{}; sub == "theme" && args.size() == 2 && ember::ParseDockTheme(arg1, look))
         {
             ember::On() = true;
-            ApplyDockTheme(look);
+            ChooseDockTheme(look);
             std::string said = std::string("FarplaneUI: dock theme ") + ember::DockThemeLabel(look);
             if (ember::DockLayout layout{}; ember::ParseDockLayout(arg1, layout))
             {
@@ -1079,6 +1052,15 @@ namespace farplaneui
             }
             MarkDirty();
             Print(said + ".");
+            return true;
+        }
+        // "theme daynight": a theme by day and its partner by night, on Vana'diel's clock (daytheme.hpp).
+        if (sub == "theme" && args.size() == 2 && arg1 == ember::kByHourName)
+        {
+            ember::On()  = true;
+            themeByHour_ = true;
+            MarkDirty();
+            Print("FarplaneUI: " + DayPairText() + ". Pick any dock theme to stop.");
             return true;
         }
         if (sub == "dock")
@@ -1537,6 +1519,8 @@ namespace farplaneui
         ++ctx_.camera.frame;
         if (ctx_.camera.valid && ctx_.camera.frame - ctx_.camera.lastFrame > 30)
             ctx_.camera.valid = false; // stale
+        if (auto* mm = core_->GetMemoryManager(); mm != nullptr && mm->GetPlayer() != nullptr)
+            loggedOut_ = titleWatch_.LoggedOut(mm->GetPlayer()->GetLoginStatus(), ::GetTickCount64());
         mask_->hidden = SuppressUi();
         if (chat_ != nullptr)
             chat_->SetInputAvailable(!health_[chatIndex_].faulted && !mask_->hidden && host::GuiOf(core_) != nullptr);
@@ -1550,6 +1534,7 @@ namespace farplaneui
             ctx_.resetLayout = false;
             ResetLayout();
         }
+        FollowTheHour();
         ComputeLayout();
         {
             auto* earlyGui = host::GuiOf(core_);
@@ -1634,7 +1619,7 @@ namespace farplaneui
         const ember::style::ScopedFont ownFont(gui, ember::style::EmberFont::Body);
         if (gui == nullptr || mask_->hidden)
         {
-            if (gui != nullptr)
+            if (gui != nullptr && !loggedOut_)
             {
                 RenderSettingsWindow(gui);
                 ember::style::RenderFontTestWindow(gui);
@@ -1944,11 +1929,34 @@ namespace farplaneui
                 looks[th] = ember::DockThemeLabel(static_cast<ember::DockTheme>(th));
             int look = static_cast<int>(ember::CurrentDockTheme());
             if (g.Choice("Dock theme", "The dock's look, in either layout: Brass's warm glass, Crystal's deep blue glass, Metalworks' riveted gunmetal, Whitegate's "
-                                        "aubergine lacquer, turquoise and saffron, or Phoenix Winter's night blue and ice. /fpui theme brass|crystal|metalworks|whitegate|winter",
+                                        "aubergine lacquer, turquoise and saffron, Phoenix Winter's night blue and ice, "
+                                        "or Farplane's own landscape at dusk (Flower field) and after dark (Moonlit lake). "
+                                        "/fpui theme brass|crystal|metalworks|whitegate|winter|flowerfield|moonlitlake",
                     look, looks, ember::kDockThemes))
             {
-                ApplyDockTheme(static_cast<ember::DockTheme>(look));
+                ChooseDockTheme(static_cast<ember::DockTheme>(look));
                 MarkDirty();
+            }
+            bool byHour = themeByHour_;
+            if (const std::string about = DayPairText() + ": day is from 6:00 to 18:00. Picking a dock theme turns this off. /fpui theme daynight";
+                g.Toggle("Change with Vana'diel time", about.c_str(), byHour))
+            {
+                if (byHour)
+                    themeByHour_ = true; // FollowTheHour changes the theme before the next frame
+                else
+                    ChooseDockTheme(ember::CurrentDockTheme()); // stays on the one showing
+                MarkDirty();
+            }
+            if (const auto now = ember::CurrentDockTheme(); now == ember::DockTheme::FlowerField || now == ember::DockTheme::MoonlitLake)
+            {
+                bool changed = g.Toggle("Show the painting", "Farplane's landscape along the top of the dock and on the party's own panel. Off: plain panels, and more of the game in view.",
+                    ember::ShowPainting());
+                changed |= g.Toggle("Burning ring around the minimap", "A round minimap in the emblem's ring. Off: a square one.", ember::ShowMapRing());
+                if (changed)
+                {
+                    ApplyDockTheme(now); // the dock's sizes follow
+                    MarkDirty();
+                }
             }
             // This theme's text colours.
             static constexpr const char* kRoleLabels[] = {"Text colour", "Secondary text colour", "Hint colour"};

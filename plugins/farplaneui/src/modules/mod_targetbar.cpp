@@ -145,7 +145,7 @@ namespace farplaneui
                 }
                 ember::style::ScopedFont font(gui, FaceOf(it.face), PxOf(it.face));
                 gui->SetCursorScreenPos(p);
-                gui->TextColored(ToVec4(it.color), "%s", it.text.c_str());
+                gui->TextColored(ember::Ink(it.color), "%s", it.text.c_str());
                 const ImVec2 m = gui->GetIO().MousePos, sz = gui->CalcTextSize(it.text.c_str());
                 if (!it.tip.empty() && m.x >= p.x && m.y >= p.y && m.x < p.x + sz.x && m.y < p.y + sz.y)
                     gui->SetTooltip("%s", it.tip.c_str());
@@ -532,7 +532,7 @@ namespace farplaneui
             const Rgba section = t.amber, label = t.muted, faint = t.dim;
             auto head = [&](const char* text) {
                 gui->Dummy(ImVec2(0, 4));
-                gui->TextColored(ToVec4(section), "%s", text);
+                gui->TextColored(ember::Ink(section), "%s", text);
                 const ImVec2 p = gui->GetCursorScreenPos();
                 ui::ImageAt(gui, ctx.white, p, ImVec2(gui->GetContentRegionAvail().x, 1), ImVec2(0, 0), ImVec2(1, 1), section, 0.18f);
                 gui->Dummy(ImVec2(0, 3));
@@ -543,16 +543,16 @@ namespace farplaneui
                                     : srv != nullptr                    ? srv->name
                                     : info != nullptr                   ? info->name
                                                                         : std::string();
-            gui->TextColored(ToVec4(t.ivory), "%s", title.c_str());
+            gui->TextColored(ember::Ink(t.ivory), "%s", title.c_str());
             if (const std::string level = mod::MobLevelText(idx, info); !level.empty())
             {
                 gui->SameLine(0.0f, 10.0f);
-                gui->TextColored(ToVec4(t.amber), "%s", level.c_str());
+                gui->TextColored(ember::Ink(t.amber), "%s", level.c_str());
             }
             if ((info != nullptr && info->notorious) || (srv != nullptr && srv->notorious))
             {
                 gui->SameLine(0.0f, 8.0f);
-                gui->TextColored(ToVec4(t.emberText), "NM");
+                gui->TextColored(ember::Ink(t.emberText), "NM");
             }
             gui->SameLine(std::max(gui->GetCursorPosX() + 8.0f, gui->GetWindowWidth() - 14.0f - 22.0f));
             if (gui->SmallButton("x##mobinfo"))
@@ -562,12 +562,12 @@ namespace farplaneui
             // Index is the target index. Id is the server id. A mob is a placeholder when that id is
             // on the PH list and its strongest link is Placeholder or Lottery (a lottery lock or an
             // inactive entry never pops, so those stay No).
-            gui->TextColored(ToVec4(label), "Index");
+            gui->TextColored(ember::Ink(label), "Index");
             gui->SameLine(0.0f, 8.0f);
-            gui->TextColored(ToVec4(t.ivory), "%u[0x%X]", idx, idx);
-            gui->TextColored(ToVec4(label), "Id");
+            gui->TextColored(ember::Ink(t.ivory), "%u[0x%X]", idx, idx);
+            gui->TextColored(ember::Ink(label), "Id");
             gui->SameLine(0.0f, 8.0f);
-            gui->TextColored(ToVec4(t.ivory), "%u[0x%08X]", sid, sid);
+            gui->TextColored(ember::Ink(t.ivory), "%u[0x%08X]", sid, sid);
             std::string phKind = "Inactive";
             if (asPh != nullptr)
             {
@@ -579,14 +579,14 @@ namespace farplaneui
                         phKind = l.type;
             }
             const bool isPlaceholder = phKind == "Placeholder" || phKind == "Lottery";
-            gui->TextColored(ToVec4(label), "Placeholder");
+            gui->TextColored(ember::Ink(label), "Placeholder");
             gui->SameLine(0.0f, 8.0f);
             if (!isPlaceholder)
-                gui->TextColored(ToVec4(faint), "No");
+                gui->TextColored(ember::Ink(faint), "No");
             else if (phKind == "Lottery")
-                gui->TextColored(ToVec4(ember::Hex(0xf2c45aff)), "Yes, lottery");
+                gui->TextColored(ember::Ink(ember::Hex(0xf2c45aff)), "Yes, lottery");
             else
-                gui->TextColored(ToVec4(t.ok), "Yes");
+                gui->TextColored(ember::Ink(t.ok), "Yes");
 
             // Behaviour.
             if (info != nullptr)
@@ -606,11 +606,11 @@ namespace farplaneui
                 add(info->scent, "scent");
                 add(info->blood, "low HP");
                 add(info->ja, "job abilities");
-                gui->TextColored(ToVec4(info->aggro ? t.bad : t.ok), "%s", how.c_str());
+                gui->TextColored(ember::Ink(info->aggro ? t.bad : t.ok), "%s", how.c_str());
                 if (!detect.empty())
                 {
                     gui->SameLine(0.0f, 6.0f);
-                    gui->TextColored(ToVec4(label), "- detects %s", detect.c_str());
+                    gui->TextColored(ember::Ink(label), "- detects %s", detect.c_str());
                 }
             }
             // Respawn / spawn conditions.
@@ -622,16 +622,16 @@ namespace farplaneui
                     for (const auto& l : asNm->links)
                         if (l.type == "Placeholder" || l.type == "Lottery")
                             rs = "Via placeholder (see PH)";
-                gui->TextColored(ToVec4(label), "Respawn");
+                gui->TextColored(ember::Ink(label), "Respawn");
                 gui->SameLine(0.0f, 8.0f);
-                gui->TextColored(ToVec4(t.ivory), "%s", rs.c_str());
+                gui->TextColored(ember::Ink(t.ivory), "%s", rs.c_str());
                 if (srv != nullptr && !srv->spawnTypes.empty())
                 {
                     std::string st;
                     for (const auto& s : srv->spawnTypes)
                         st += (st.empty() ? "" : ", ") + s;
                     gui->SameLine(0.0f, 8.0f);
-                    gui->TextColored(ToVec4(faint), "(%s)", st.c_str());
+                    gui->TextColored(ember::Ink(faint), "(%s)", st.c_str());
                 }
             }
             // NM placeholder / lottery data.
@@ -651,14 +651,14 @@ namespace farplaneui
                             kind = l.type;
                 }
                 head("Notorious monster data");
-                gui->TextColored(ToVec4(label), "NM type");
+                gui->TextColored(ember::Ink(label), "NM type");
                 gui->SameLine(0.0f, 8.0f);
-                gui->TextColored(ToVec4(asNm != nullptr ? kNm : typeCol(kind)), "%s", kind.c_str());
+                gui->TextColored(ember::Ink(asNm != nullptr ? kNm : typeCol(kind)), "%s", kind.c_str());
                 const NmRecord* rec = asNm != nullptr ? asNm : asPh;
                 if (!MobDb::SameName(name, rec->name.c_str()))
                 {
                     gui->SameLine(0.0f, 6.0f);
-                    gui->TextColored(ToVec4(t.bad), "(unverified: the server data has %s here)", rec->name.c_str());
+                    gui->TextColored(ember::Ink(t.bad), "(unverified: the server data has %s here)", rec->name.c_str());
                 }
                 auto cooldown = [&](const NmLink& l) -> std::string {
                     auto fmt = [](int s) {
@@ -681,9 +681,9 @@ namespace farplaneui
                     {
                         if (l.type == "Lottery lock" || l.type == "Inactive")
                         {
-                            gui->TextColored(ToVec4(label), "Never pops");
+                            gui->TextColored(ember::Ink(label), "Never pops");
                             gui->SameLine(0.0f, 8.0f);
-                            gui->TextColored(ToVec4(kLock), "%s [%u] (%s)", l.name.c_str(), l.id & 0xFFF,
+                            gui->TextColored(ember::Ink(kLock), "%s [%u] (%s)", l.name.c_str(), l.id & 0xFFF,
                                 l.type == "Inactive" ? "listed, but never rolls" : "lottery lock only");
                             continue;
                         }
@@ -702,9 +702,9 @@ namespace farplaneui
                             d += ", day only";
                         if (l.status == "conditional")
                             d += ", conditional";
-                        gui->TextColored(ToVec4(label), "Pops");
+                        gui->TextColored(ember::Ink(label), "Pops");
                         gui->SameLine(0.0f, 8.0f);
-                        gui->TextColored(ToVec4(typeCol(l.type)), "%s", d.c_str());
+                        gui->TextColored(ember::Ink(typeCol(l.type)), "%s", d.c_str());
                     }
                 if (asNm != nullptr)
                     for (const auto& l : asNm->links)
@@ -713,12 +713,12 @@ namespace farplaneui
                         const uint32_t pi = l.id & 0xFFF;
                         const bool up     = ent->GetServerId(pi) == l.id && ent->GetRawEntity(pi) != nullptr && (ent->GetRenderFlags0(pi) & 0x200u) != 0 &&
                                         ent->GetHPPercent(pi) > 0;
-                        gui->TextColored(ToVec4(label), l.type == "Lottery lock" ? "Lock" : "PH");
+                        gui->TextColored(ember::Ink(label), l.type == "Lottery lock" ? "Lock" : "PH");
                         gui->SameLine(0.0f, 8.0f);
                         if (up)
-                            gui->TextColored(ToVec4(kPh), "%s [%u] %s - up %u%%", l.name.c_str(), pi, l.type.c_str(), static_cast<unsigned>(ent->GetHPPercent(pi)));
+                            gui->TextColored(ember::Ink(kPh), "%s [%u] %s - up %u%%", l.name.c_str(), pi, l.type.c_str(), static_cast<unsigned>(ent->GetHPPercent(pi)));
                         else
-                            gui->TextColored(ToVec4(t.ivory), "%s [%u] %s", l.name.c_str(), pi, l.type.c_str());
+                            gui->TextColored(ember::Ink(t.ivory), "%s [%u] %s", l.name.c_str(), pi, l.type.c_str());
                     }
                 gui->PopTextWrapPos();
             }
@@ -747,7 +747,7 @@ namespace farplaneui
                             gui->Dummy(ImVec2(16, 16));
                             gui->SameLine(0.0f, 4.0f);
                         }
-                        gui->TextColored(ToVec4(m > 1.0f ? kWeak : kResist), "%s %+d%%", MobInfo::kModNames[i], static_cast<int>(std::lround((m - 1.0f) * 100.0f)));
+                        gui->TextColored(ember::Ink(m > 1.0f ? kWeak : kResist), "%s %+d%%", MobInfo::kModNames[i], static_cast<int>(std::lround((m - 1.0f) * 100.0f)));
                     }
                 }
                 if (info->immunities != 0)
@@ -758,7 +758,7 @@ namespace farplaneui
                         if ((info->immunities & x.flag) != 0)
                             im += (im.empty() ? "" : ", ") + std::string(x.label);
                     gui->PushTextWrapPos(gui->GetCursorPosX() + 340.0f);
-                    gui->TextColored(ToVec4(t.ivory), "%s", im.c_str());
+                    gui->TextColored(ember::Ink(t.ivory), "%s", im.c_str());
                     gui->PopTextWrapPos();
                 }
             }
@@ -770,29 +770,29 @@ namespace farplaneui
                 if (gui->SmallButton("<##th"))
                     th_ = std::max(0, th_ - 1), ctx.MarkDirty();
                 gui->SameLine(0.0f, 4.0f);
-                gui->TextColored(ToVec4(t.amber), "TH %d", th_);
+                gui->TextColored(ember::Ink(t.amber), "TH %d", th_);
                 gui->SameLine(0.0f, 4.0f);
                 if (gui->SmallButton(">##th"))
                     th_ = std::min(14, th_ + 1), ctx.MarkDirty();
                 const auto lines = db_.Drops(*srv, th_);
                 if (lines.empty())
-                    gui->TextColored(ToVec4(faint), "Nothing.");
+                    gui->TextColored(ember::Ink(faint), "Nothing.");
                 for (const auto& l : lines)
                 {
-                    gui->TextColored(ToVec4(t.ivory), "%s", itemName(l.item).c_str());
+                    gui->TextColored(ember::Ink(t.ivory), "%s", itemName(l.item).c_str());
                     gui->SameLine(260.0f);
-                    gui->TextColored(ToVec4(l.rate >= 100.0 ? t.ok : t.amber), "%s", l.text.c_str());
+                    gui->TextColored(ember::Ink(l.rate >= 100.0 ? t.ok : t.amber), "%s", l.text.c_str());
                 }
                 head(srv->stealAudit ? "Steal (unconfirmed)" : "Steal");
                 if (srv->steal.empty())
-                    gui->TextColored(ToVec4(faint), "Nothing to steal.");
+                    gui->TextColored(ember::Ink(faint), "Nothing to steal.");
                 for (const int id : srv->steal)
                 {
-                    gui->TextColored(ToVec4(t.ivory), "%s", itemName(id).c_str());
+                    gui->TextColored(ember::Ink(t.ivory), "%s", itemName(id).c_str());
                     if (srv->steal.size() > 1)
                     {
                         gui->SameLine(260.0f);
-                        gui->TextColored(ToVec4(faint), "1 of %zu", srv->steal.size());
+                        gui->TextColored(ember::Ink(faint), "1 of %zu", srv->steal.size());
                     }
                 }
             }
@@ -800,8 +800,8 @@ namespace farplaneui
             {
                 head("Drops");
                 for (const int id : info->drops)
-                    gui->TextColored(ToVec4(t.ivory), "%s", itemName(id).c_str());
-                gui->TextColored(ToVec4(faint), "(no server data here: rates and steal unknown)");
+                    gui->TextColored(ember::Ink(t.ivory), "%s", itemName(id).c_str());
+                gui->TextColored(ember::Ink(faint), "(no server data here: rates and steal unknown)");
             }
         }
         gui->End();

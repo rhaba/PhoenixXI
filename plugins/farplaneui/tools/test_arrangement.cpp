@@ -27,7 +27,8 @@ namespace
         float x, y, w, h;
     };
 
-    // The dock's panels at W x H, and the room the Panels layout gives their frames. tileRoom: Whitegate's 16, else 0.
+    // The dock's panels at W x H, and the room the Panels layout gives their frames. tileRoom: Whitegate's 16, 40 under a picture, else 0; their
+    // bands of tiles are 18 and 44 tall.
     auto Stock(float W, float H, float tileRoomL, Room& room) -> Panels<Rect>
     {
         const float s = H / 1080.0f;
@@ -50,7 +51,7 @@ namespace
             p.chat.w += extra, p.map.x += extra, p.dps.x += extra;
         // As ComputeEmberLayout and the host give it: a 6 px border, room for the tiles above, the dock's gap between.
         const float inset = std::floor(S(6));
-        const float band  = tileRoomL > 0 ? std::round(3 * s) + std::round(18 * s) + std::max(1.0f, std::floor(s)) + S(2) - inset : 0.0f;
+        const float band  = tileRoomL > 0 ? std::round(3 * s) + std::round((tileRoomL > 16 ? 44 : 18) * s) + std::max(1.0f, std::floor(s)) + S(2) - inset : 0.0f;
         room = Room{W, H, inset, std::max(tileRoom, band), G - 2 * inset, S(laneInner) + S(10), M, S(kMenuClear), S(64)};
         return p;
     }
@@ -68,12 +69,12 @@ int main()
         float w, h;
     } screens[] = {{1920, 1080}, {2560, 1440}, {3440, 1440}};
     for (const auto& sc : screens)
-        for (const float tiles : {0.0f, 16.0f})
+        for (const float tiles : {0.0f, 16.0f, 40.0f})
         {
             Room room{};
             const Panels<Rect> stock = Stock(sc.w, sc.h, tiles, room);
             const std::string at     = " at " + std::to_string(static_cast<int>(sc.w)) + "x" + std::to_string(static_cast<int>(sc.h)) +
-                                   (tiles > 0 ? " with tiles" : "");
+                                   (tiles > 16 ? " with a skyline" : tiles > 0 ? " with tiles" : "");
             for (const Info& info : kArrangements)
             {
                 const Panels<Rect> p = Arrange(info.arrangement, stock, room);

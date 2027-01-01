@@ -160,12 +160,12 @@ namespace farplaneui
                 if (i > 0)
                 {
                     gui->SameLine(0.0f, 8.0f);
-                    gui->TextColored(ToVec4(Rgba{art::amber.r, art::amber.g, art::amber.b, 0.4f}), "|");
+                    gui->TextColored(ember::Ink(Rgba{art::amber.r, art::amber.g, art::amber.b, 0.4f}), "|");
                     gui->SameLine(0.0f, 8.0f);
                 }
-                gui->TextColored(ToVec4(art::amber), "%s", r.title);
+                gui->TextColored(ember::Ink(art::amber), "%s", r.title);
                 gui->SameLine(0.0f, 4.0f);
-                gui->TextColored(ToVec4(r.used >= r.cap ? ctx.palette->danger : r.used * 100 >= r.cap * 85 ? art::ember : art::gold_hi), "%u/%u", r.used, r.cap);
+                gui->TextColored(ember::Ink(r.used >= r.cap ? ctx.palette->danger : r.used * 100 >= r.cap * 85 ? art::ember : art::gold_hi), "%u/%u", r.used, r.cap);
             }
         }
         mod::EndPanel(p, &user_, docked_, ctx, "inventory");

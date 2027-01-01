@@ -314,7 +314,7 @@ namespace farplaneui::cfg
             else if (hovered)
                 Round(gui, ImVec2(sp.x + 2, sp.y + 2), ImVec2(w - 4, size.y - 4), Hover(), kNone, 6.0f, 0.0f);
             PushFont(gui, on ? Font::SemiBold : Font::Body, px);
-            ember::TextCenter(gui, std::floor(sp.x + w * 0.5f), p.y + std::floor((size.y - gui->GetTextLineHeight()) * 0.5f), on ? kIvory : kMuted, items[i]);
+            ember::TextCenter(gui, std::floor(sp.x + w * 0.5f), p.y + std::floor((size.y - gui->GetTextLineHeight()) * 0.5f), on ? ember::OnAccent() : kMuted, items[i]);
             PopFont(gui);
         }
         gui->PopID();
@@ -394,7 +394,7 @@ namespace farplaneui::cfg
         const bool held = hov && gui->IsMouseDown(0);
         const Rgba fill = primary ? (held ? Hex(0xe08a4af0) : hov ? Hex(0xcf733ef0) : Hex(0xcf733ed0)) : (held ? Hex(0xcf733e70) : hov ? Hex(0xcf733e40) : Track());
         Round(gui, p, ImVec2(w, h), fill, primary ? Hex(0xe6b479a0) : Hex(0xe6b479c0), h * 0.5f, 1.0f);
-        ember::TextCenter(gui, p.x + w * 0.5f, p.y + (h - gui->GetTextLineHeight()) * 0.5f, primary ? kIvory : kAmber, shown.c_str());
+        ember::TextCenter(gui, p.x + w * 0.5f, p.y + (h - gui->GetTextLineHeight()) * 0.5f, primary ? ember::OnAccent() : kAmber, shown.c_str());
         PopFont(gui);
         gui->SetCursorScreenPos(p);
         return gui->InvisibleButton(label, ImVec2(w, h));
@@ -461,7 +461,12 @@ namespace farplaneui::cfg
         for (const auto& v : kVarV)
             gui_->PushStyleVar(v.v, v.x);
         for (const auto& c : kCols)
-            gui_->PushStyleColor(c.c, ToVec4(Hex(c.hex)));
+        {
+            Rgba colour = Hex(c.hex);
+            if (c.c == ImGuiCol_WindowBg && ember::Light())
+                colour.a = 0.98f; // paper the world shows through is grey, and its ink no longer reads
+            gui_->PushStyleColor(c.c, ToVec4(colour));
+        }
     }
     WindowStyle::~WindowStyle(void)
     {
@@ -777,13 +782,13 @@ namespace farplaneui::cfg
         PushFont(gui_, Font::SemiBold, 8.5f);
         const float ty = p.y + (kTogH - gui_->GetTextLineHeight()) * 0.5f;
         if (v)
-            ember::Text(gui_, ImVec2(p.x + 9.0f, ty), kIvory, "ON");
+            ember::Text(gui_, ImVec2(p.x + 9.0f, ty), ember::OnAccent(), "ON");
         else
             ember::TextRight(gui_, p.x + kTogW - 8.0f, ty, kMuted, "OFF");
         PopFont(gui_);
         const float d  = 15.0f;
         const float kx = p.x + 3.5f + k * (kTogW - 7.0f - d);
-        Round(gui_, ImVec2(kx, p.y + 3.5f), ImVec2(d, d), v ? kIvory : Cream(), kNone, d * 0.5f, 0.0f);
+        Round(gui_, ImVec2(kx, p.y + 3.5f), ImVec2(d, d), v ? ember::OnAccent() : Cream(), kNone, d * 0.5f, 0.0f);
         EndRow();
         return changed;
     }

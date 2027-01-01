@@ -830,11 +830,11 @@ namespace farplaneui
                 const bool low     = left < 30;
                 const char* face   = "row_open";
                 const char* fill   = "timer_fill_ember_2";
-                Rgba fillC         = t.ember;
+                Rgba fillC         = t.progress;
                 if (passed || owned)
                     face = "row_dim", fill = "timer_fill_dim_2", fillC = t.dim;
                 else if (low || behind)
-                    face = "row_warn", fill = low ? "timer_fill_coral_2" : "timer_fill_ember_2", fillC = low ? ember::Themed(0xf0705aff) : t.ember;
+                    face = "row_warn", fill = low ? "timer_fill_coral_2" : "timer_fill_ember_2", fillC = low ? ember::Themed(0xf0705aff) : t.progress;
                 else if (lead)
                     face = "row_lead", fill = "timer_fill_vigor_2", fillC = t.ok;
                 Slice("ember_dock\\textures\\loot\\", face, ImVec2(x, rowY), ImVec2(rw, rowH), 11.0f, Rgba{1, 1, 1, 1});
@@ -1266,7 +1266,7 @@ namespace farplaneui
                 const bool behind = decided && !passed && row.winningLot > row.lot;
                 const bool low = left < 30;
                 const char* face = "row_open";
-                Rgba barC        = t.ember;
+                Rgba barC        = t.progress;
                 const char* fill = "timer_fill_ember";
                 if (passed || owned)
                     face = "row_dim", barC = t.dim, fill = "timer_fill_dim";
@@ -1516,7 +1516,7 @@ namespace farplaneui
                 ember::Text(gui, ImVec2(x + S(12), y + S(4)), t.ivory, label);
                 const ImVec2 bp(x + w - S(52), y);
                 ember::RoundRect(gui, bp, ImVec2(S(44), S(22)), flag ? ember::Themed(0xd9773acc) : t.track, flag ? t.amber : t.edgeDim, S(11), 1.0f);
-                ember::RoundRect(gui, ImVec2(bp.x + (flag ? S(24) : S(2)), bp.y + S(2)), ImVec2(S(18), S(18)), t.ivory, t.edge, S(9), 1.0f);
+                ember::RoundRect(gui, ImVec2(bp.x + (flag ? S(24) : S(2)), bp.y + S(2)), ImVec2(S(18), S(18)), flag ? ember::OnAccent() : t.ivory, t.edge, S(9), 1.0f);
                 gui->SetCursorScreenPos(ImVec2(x, y));
                 if (gui->InvisibleButton(id, ImVec2(w, S(26))))
                     flag = !flag, ctx.MarkDirty();

@@ -18,8 +18,10 @@
 #define NOMINMAX
 #endif
 #include "Ashita.h"
+#include "gameicons.hpp"
 #include "nameicons.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -64,7 +66,10 @@ namespace farplaneui
         auto GetGlow(std::string_view text, uint32_t frame) -> const Image*;
         // A name icon's shape, kIconPx square with its outline; nullptr if it cannot be built. Kept until Release.
         auto GetShape(nameicons::Shape shape) -> const Image*;
-        // A linkshell's pearl (pearlart.hpp) in its colour, 0xRRGGBB, kPearlPx square. nullptr as Get. Kept until Release.
+        // The game's own picture for a name icon (nameicons::Icon::sheet); nullptr when its files can't be read. Kept until Release.
+        auto GetGameIcon(int sheet) -> const Image*;
+        // A linkshell's pearl in its colour, 0xRRGGBB, square: the game's own (gameicons.hpp), or ours (pearlart.hpp) when its
+        // files can't be read. nullptr as Get. Kept until Release.
         auto GetPearl(uint32_t rgb, uint32_t frame) -> const Image*;
         // Past kMaxImages, drops textures not used in the last kKeepFrames frames.
         void Trim(uint32_t frame);
@@ -100,6 +105,11 @@ namespace farplaneui
         double buildSpent_{0};
         Image shapes_[nameicons::kShapes]{};
         std::unordered_map<uint32_t, Image> pearls_; // by colour
+        // The game's name icons, read once; size 0: not there.
+        auto GameIcon(int sheet) -> const gameicons::Icon&;
+        std::array<gameicons::Icon, gameicons::kIcons> gameIcons_;
+        std::array<Image, gameicons::kIcons> gameImages_{};
+        bool gameIconsRead_{false};
         bool shapeTried_[nameicons::kShapes]{};
         HFONT nameFont_{nullptr}, levelFont_{nullptr}, classicFont_{nullptr};
         std::string loadedFiles_[2];

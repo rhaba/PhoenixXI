@@ -227,14 +227,14 @@ namespace farplaneui
             const float wide = gui->GetContentRegionAvail().x;
             cfg::PushFont(gui, cfg::Font::Medium, 15.0f);
             gui->SetCursorScreenPos(ImVec2(top.x, top.y + (cfg::kCloseSize - gui->GetTextLineHeight()) * 0.5f));
-            gui->TextColored(kAmber, "Skill-up Finder");
+            gui->TextColored(ember::Ink(kAmber), "Skill-up Finder");
             cfg::PopFont(gui);
             cfg::CloseButton(gui, ctx, ImVec2(std::floor(top.x + wide - cfg::kCloseSize), std::floor(top.y)), w.open);
             gui->SetCursorScreenPos(ImVec2(top.x, top.y + cfg::kCloseSize + 6.0f));
             if (!w.loaded)
-                gui->TextColored(kError, "%s", w.db.Status().c_str());
+                gui->TextColored(ember::Ink(kError), "%s", w.db.Status().c_str());
             else if (job == 0 || level == 0)
-                gui->TextColored(kDim, "Log in to a character first.");
+                gui->TextColored(ember::Ink(kDim), "Log in to a character first.");
             else
             {
                 const float h = std::max(260.0f, gui->GetContentRegionAvail().y), avail = gui->GetContentRegionAvail().x;
@@ -279,7 +279,7 @@ namespace farplaneui
             const auto have = player.GetCombatSkill(static_cast<uint32_t>(s.id));
             gui->PushID(s.id);
             const float right = gui->GetCursorPosX() + gui->GetContentRegionAvail().x;
-            gui->PushStyleColor(ImGuiCol_Text, have.IsCapped() ? kCapped : kIvory);
+            gui->PushStyleColor(ImGuiCol_Text, ember::Ink(have.IsCapped() ? kCapped : kIvory));
             if (gui->Selectable(s.name, w.skill == s.id))
                 w.skill = s.id;
             if (have.IsCapped() && gui->IsItemHovered())
@@ -312,7 +312,7 @@ namespace farplaneui
         const bool capped   = have.IsCapped() || need.minLevel == 0;
         const bool monsters = !capped && skill->way != su::Way::SelfCast;
 
-        gui->TextColored(kAmber, "%s %d of %d", skill->name, own, need.cap);
+        gui->TextColored(ember::Ink(kAmber), "%s %d of %d", skill->name, own, need.cap);
         if (capped)
             gui->TextWrapped("It's at its cap. It can go up again when you level.");
         else if (skill->way == su::Way::SelfCast)
@@ -373,7 +373,7 @@ namespace farplaneui
                 const bool on = z.zone == w.zone;
                 gui->PushID(static_cast<int>(z.zone));
                 const std::string label = ZoneName(ctx, z.zone) + (z.zone == here ? "  (you're here)" : "");
-                gui->PushStyleColor(ImGuiCol_Text, on ? kAmber : kIvory);
+                gui->PushStyleColor(ImGuiCol_Text, ember::Ink(on ? kAmber : kIvory));
                 if (gui->Selectable(label.c_str(), on && w.monster == nullptr))
                     zone = z.zone, monster = nullptr;
                 gui->PopStyleColor();
@@ -409,12 +409,12 @@ namespace farplaneui
         if (w.zone == 0 || w.pages.empty())
         {
             w.FreeMap();
-            gui->TextColored(kDim, "%s", w.zone == 0 ? "Pick a zone to see its map." : "The game has no map of this zone.");
+            gui->TextColored(ember::Ink(kDim), "%s", w.zone == 0 ? "Pick a zone to see its map." : "The game has no map of this zone.");
             return;
         }
         if ((w.zone == here) != !w.floors.empty() && !w.dots.empty())
             w.Mark(ctx, here); // you zoned in or out: the floors are known only while you're there
-        gui->TextColored(kAmber, "%s", ZoneName(ctx, w.zone).c_str());
+        gui->TextColored(ember::Ink(kAmber), "%s", ZoneName(ctx, w.zone).c_str());
         if (w.pages.size() > 1)
         {
             if (cfg::PillButton(gui, "<"))
@@ -438,7 +438,7 @@ namespace farplaneui
         if (w.map.texture != nullptr)
             ui::ImageAt(gui, w.map.texture, at, ImVec2(side, side), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
         else
-            gui->TextColored(kError, "%s", w.map.why.c_str());
+            gui->TextColored(ember::Ink(kError), "%s", w.map.why.c_str());
 
         IDirect3DTexture8* dot = ctx.textures->Under(ctx.resourceDir, "", "dot");
         const float unit = side / zonemap::kPageSize, size = std::max(6.0f, side / 60.0f);
@@ -495,7 +495,7 @@ namespace farplaneui
             gui->TextWrapped("%s: %s", w.monster->name.c_str(), list.empty() ? "not on this map" : list.c_str());
         }
         else
-            gui->TextColored(kDim, "Red attacks on sight. Green leaves you alone.");
+            gui->TextColored(ember::Ink(kDim), "Red attacks on sight. Green leaves you alone.");
         if (w.pages.size() > 1 && w.zone != here)
             gui->TextWrapped("This zone has several maps. Until you're there, a place shows on every map it could be on.");
     }

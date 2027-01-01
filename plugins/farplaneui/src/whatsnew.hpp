@@ -73,6 +73,14 @@ namespace farplaneui::whatsnew
          "Two small panels replace the last of the game's own: what the open menu's line does, at the top left, and bytes "
          "sent and received with the connection's quality, at the top right. Each has a switch here.",
          "panels"},
+        {340, "NEW THEMES: FLOWER FIELD, MOONLIT LAKE",
+         "Two looks with Farplane's own landscape rising out of the dock: dusk in gold and orange, or after dark in teal. "
+         "Pick one here, or type /fpui theme flowerfield or moonlitlake.",
+         "@theme"},
+        {340, "A THEME FOR DAY AND NIGHT",
+         "Turn on \"Change with Vana'diel time\" for Flower field from 6:00 and Moonlit lake from 18:00. It's under Dock "
+         "theme here, or type /fpui theme daynight. Picking any theme turns it off.",
+         "@theme"},
     };
 
     // 3.35 -> 335. Rounded: 3.35 is not exact as a double.

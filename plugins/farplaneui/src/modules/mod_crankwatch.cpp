@@ -246,6 +246,7 @@ namespace farplaneui
                                    ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground;
         if (gui->Begin("##fpui_crankwatch", nullptr, f))
         {
+            const ember::OverWorld world;
             // Ember Glass faces: Cinzel for names and labels (caps, tracked), Oxanium Bold for numbers. ImGui can't blur, so
             // the outline and the glow are faint copies of the text around it (the combat text uses the same recipe).
             enum class Face

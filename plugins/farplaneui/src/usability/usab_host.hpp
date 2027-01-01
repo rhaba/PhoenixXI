@@ -56,5 +56,9 @@ auto TakeArrangeNote() -> std::string;
 // screenH/1080 times the global UI scale times this panel's scale. 1 when the panel is not registered.
 // @2x art is for a result of 1.5 or more (1440p at scale 1 stays on @1x).
 auto DrawScale(const char* id, float screenScale) -> float;
+// The dock panels' own scales, for those still in their dock place: the dock is laid out for them.
+auto DockScales() -> dockarrange::Scales;
+// How far from the screen's edge a panel made larger stops, in pixels: where the contents of the dock end.
+auto EdgeInset(float screenScale) -> float;
 
 } // namespace farplaneui::ember::usab::host

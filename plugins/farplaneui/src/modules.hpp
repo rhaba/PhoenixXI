@@ -12,6 +12,7 @@
 #include "chatparse.hpp"
 #include "chatinput.hpp"
 #include "chatexpand.hpp"
+#include "chatfollow.hpp"
 #include "tracelog.hpp"
 #include "onoff.hpp"
 #include "gameinput.hpp"
@@ -214,6 +215,7 @@ namespace farplaneui
         bool scrollLock_{false};
         float opacity_{0.0f}; // window bg over the mask (0 = the mask shows through)
         float fontSize_{16.0f};
+        float zoom_{1.0f};    // Layout::chatZoom: the text, the tabs and the input line are this much larger
         float lineGap_{2.0f}; // pixels between chat lines
         std::string fontFile_{"Inter-Medium.ttf"};
         int history_{2000};
@@ -221,6 +223,7 @@ namespace farplaneui
         Rect user_{kDock.user};
         bool scrollToBottom_{false}; // dock log: jump to the bottom once
         bool jumpExpanded_{false};       // expanded log: same jump, so one window does not eat the other's
+        chatfollow::Follower follow_[2]; // whether each of the two is at its newest line
         bool logExpanded_{false};    // expanded log is up (the game opened its game log, or /fpui chat expand)
         bool logForced_{false};      // /fpui chat expand, kept while the game's log is closed
         ULONGLONG logArmUntil_{0};   // fallback chord only, until fulllog's visibility has been read
@@ -371,6 +374,9 @@ namespace farplaneui
         // Fallback until fulllog's visibility has been read. TRUE when this key was the chord and the game must not see it.
         auto FullLogChord(WPARAM w, LPARAM l, bool blocked) -> bool;
         void DrawFullTabs(Context& ctx, host::Gui* gui);
+        void SetZoom(float zoom);
+        auto Zoomed(float v) const -> float;            // a theme size at the chat's zoom
+        auto TabFit(host::Gui* gui) const -> float;     // 1, or less so that a row of tabs fits a narrow chat
         void DrawLines(Context& ctx, host::Gui* gui, int slot, float reserveH);
         void RenderExpanded(Context& ctx, host::Gui* gui);
         void RenderLogHint(Context& ctx, host::Gui* gui);

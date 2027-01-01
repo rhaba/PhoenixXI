@@ -566,7 +566,7 @@ namespace farplaneui
                 // Bar length is this member's damage against the top member. dock_metric does not change it.
                 if (top > 0)
                     ember::Bar(ctx, gui, ImVec2(o.x + t.S(8), y + rowH - t.S(5)), ImVec2((w - t.S(12)) * static_cast<float>(s.total) / static_cast<float>(top), t.S(3)), 1.0f,
-                        self ? t.ember : role, ember::TrackKind::Faint, self ? 1.0f : 0.85f);
+                        self ? t.progress : role, ember::TrackKind::Faint, self ? 1.0f : 0.85f);
                 const ImVec2 mpos = gui->GetIO().MousePos;
                 if (mpos.x >= o.x && mpos.y >= y && mpos.x < o.x + w && mpos.y < y + rowH)
                 {
@@ -604,16 +604,16 @@ namespace farplaneui
             if (docked_)
                 w = gui->GetContentRegionAvail().x; // fill the docked box
             // Header: DPS ..... total  elapsed
-            gui->TextColored(ToVec4(art::gold_hi), "DPS");
+            gui->TextColored(ember::Ink(art::gold_hi), "DPS");
             if (paused_)
             {
                 gui->SameLine();
-                gui->TextColored(ToVec4(art::ember), "(paused)");
+                gui->TextColored(ember::Ink(art::ember), "(paused)");
             }
             char head[48]{};
             ::sprintf_s(head, "%s  %d:%02d", Short(static_cast<double>(total)).c_str(), static_cast<int>(elapsed) / 60, static_cast<int>(elapsed) % 60);
             gui->SameLine(w - gui->CalcTextSize(head).x);
-            gui->TextColored(ToVec4(Rgba{art::amber.r, art::amber.g, art::amber.b, 0.8f}), "%s", head);
+            gui->TextColored(ember::Ink(Rgba{art::amber.r, art::amber.g, art::amber.b, 0.8f}), "%s", head);
             HeaderButtons(ctx, gui, gui->GetItemRectMin().x - 8.0f, gui->GetItemRectMin().y - 2.0f, lineH + 4.0f);
             if (rows.empty())
                 gui->TextDisabled("No damage yet.");
@@ -621,11 +621,11 @@ namespace farplaneui
             {
                 const ImVec2 top0 = gui->GetCursorScreenPos();
                 const double dps  = s.total / std::max(1.0, s.active);
-                gui->TextColored(ToVec4(Rgba{0.96f, 0.95f, 0.9f, 1}), "%s", s.name.c_str());
+                gui->TextColored(ember::Ink(Rgba{0.96f, 0.95f, 0.9f, 1}), "%s", s.name.c_str());
                 char right[64]{};
                 ::sprintf_s(right, "%s  %.0f%%  %.0f/s", Short(static_cast<double>(s.total)).c_str(), total > 0 ? 100.0 * s.total / total : 0.0, dps);
                 gui->SameLine(w - gui->CalcTextSize(right).x);
-                gui->TextColored(ToVec4(art::gold_hi), "%s", right);
+                gui->TextColored(ember::Ink(art::gold_hi), "%s", right);
                 const ImVec2 bp = gui->GetCursorScreenPos();
                 mod::DrawBar(ctx, gui, bp, ImVec2(w, mod::kStripBarH), static_cast<float>(s.total) / static_cast<float>(top), art::ember, 1.0f, false);
                 gui->Dummy(ImVec2(w, mod::kStripBarH + 4));
@@ -720,7 +720,7 @@ namespace farplaneui
             ember::style::ScopedFont font(gui, ember::style::EmberFont::Body, std::max(10.0f, 11.0f * t.scale));
             const float pw = gui->CalcTextSize(pill).x + S(16);
             ember::RoundRect(gui, ImVec2(origin.x + S(150), origin.y + S(10)), ImVec2(pw, S(20)), live ? ember::Themed(0xd9773ab0) : t.track, live ? t.ember : t.edgeDim, S(10), 1.0f);
-            ember::Text(gui, ImVec2(origin.x + S(158), origin.y + S(12)), t.ivory, pill);
+            ember::Text(gui, ImVec2(origin.x + S(158), origin.y + S(12)), live ? ember::OnAccent() : t.ivory, pill);
         }
         auto Corner = [&](const char* id, const char* word, float bx) -> bool {
             ember::RoundRect(gui, ImVec2(bx, origin.y + S(9)), ImVec2(S(22), S(22)), t.track, t.edgeDim, S(6), 1.0f);
@@ -912,7 +912,7 @@ namespace farplaneui
                 }
                 const float barLeft = origin.x + pad + S(48);
                 const float barMax  = std::max(S(8), origin.x + W - pad - S(56) - barLeft);
-                ember::Bar(ctx, gui, ImVec2(barLeft, rowY + S(26)), ImVec2(barMax, S(4)), static_cast<float>(srow.total) / static_cast<float>(topRow), self ? t.ember : role,
+                ember::Bar(ctx, gui, ImVec2(barLeft, rowY + S(26)), ImVec2(barMax, S(4)), static_cast<float>(srow.total) / static_cast<float>(topRow), self ? t.progress : role,
                     ember::TrackKind::Faint, self ? 1.0f : 0.85f);
                 ++rank;
             }
@@ -946,7 +946,7 @@ namespace farplaneui
                 ember::Text(gui, ImVec2(origin.x + pad, y), cats[cat] > 0 ? t.ivory : t.dim, line);
                 y += S(18);
                 if (total > 0 && cats[cat] > 0)
-                    ember::Bar(ctx, gui, ImVec2(origin.x + pad, y), ImVec2((W - pad * 2) * static_cast<float>(cats[cat]) / static_cast<float>(total), S(6)), 1.0f, t.ember, ember::TrackKind::Faint, 1.0f);
+                    ember::Bar(ctx, gui, ImVec2(origin.x + pad, y), ImVec2((W - pad * 2) * static_cast<float>(cats[cat]) / static_cast<float>(total), S(6)), 1.0f, t.progress, ember::TrackKind::Faint, 1.0f);
                 y += S(12);
             }
         }
@@ -1023,7 +1023,7 @@ namespace farplaneui
             const ImVec2 bp(bx, actY);
             ember::RoundRect(gui, bp, ImVec2(S(88), S(26)), primary ? ember::Themed(0xd9773acc) : t.track, primary ? t.amber : t.edgeDim, S(8), 1.0f);
             ember::style::ScopedFont font(gui, ember::style::EmberFont::BodyBold, std::max(10.0f, 11.0f * t.scale));
-            ember::TextCenter(gui, bx + S(44), actY + S(4), t.ivory, word);
+            ember::TextCenter(gui, bx + S(44), actY + S(4), primary ? ember::OnAccent() : t.ivory, word);
             gui->SetCursorScreenPos(bp);
             return gui->InvisibleButton(id, ImVec2(S(88), S(26)));
         };

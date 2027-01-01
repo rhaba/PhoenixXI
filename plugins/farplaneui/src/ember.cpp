@@ -6,6 +6,7 @@
 #include "tileband.hpp"
 #include "ember_style.h"
 #include "cfgui.hpp"
+#include "readable.hpp"
 #include "theme_colours.hpp"
 
 #include <algorithm>
@@ -23,6 +24,16 @@ namespace farplaneui::ember
         static bool on = true;
         return on;
     }
+    auto ShowPainting(void) -> bool&
+    {
+        static bool on = true;
+        return on;
+    }
+    auto ShowMapRing(void) -> bool&
+    {
+        static bool on = true;
+        return on;
+    }
 
     namespace
     {
@@ -34,11 +45,20 @@ namespace farplaneui::ember
         // Phoenix Winter's ice, darkened likewise.
         constexpr ImU32 kWinterSelected = style::RGBA(0x1F, 0x6F, 0x96);
 
+        // The Farplane themes': the flowers' orange and the lake's teal, darkened until ivory reads on them.
+        constexpr ImU32 kFlowerFieldSelected = style::RGBA(0x9C, 0x4E, 0x0E);
+        constexpr ImU32 kMoonlitLakeSelected = style::RGBA(0x1F, 0x6B, 0x66);
+        // Their HP bars at half and when low, dark enough for the ivory number.
+        constexpr ImU32 kFarplaneHpMid = style::RGBA(0x8F, 0x58, 0x10), kFarplaneHpLow = style::RGBA(0xB8, 0x3C, 0x28);
+
         // Its tiles are above the title, so the rows start lower than in Theme's own frame.
         constexpr PartyFrameSize kWhitegateParty{380, 38, 50, 10};
+        // The Farplane themes' moon over the lake stands above the title.
+        constexpr float kFarplanePartyArt = 104;
+        constexpr PartyFrameSize kFarplaneParty{380, 38, 136, 10};
         // The dock gives the party's room to the frame, and the DPS meter takes the rest: never less than its own width.
         constexpr auto FitsDock(const PartyFrameSize& f) -> bool { return f.w + Theme{}.gap <= Theme{}.partyW; }
-        static_assert(FitsDock(Theme{}.partyFrame) && FitsDock(modern::partyFrame) && FitsDock(kWhitegateParty));
+        static_assert(FitsDock(Theme{}.partyFrame) && FitsDock(modern::partyFrame) && FitsDock(kWhitegateParty) && FitsDock(kFarplaneParty));
 
         // Theme's own colours, which the palette has no slot for. Ember's are Theme's defaults.
         void OwnColours(DockTheme theme, Theme& t)
@@ -51,6 +71,9 @@ namespace farplaneui::ember
             t.emberText = t.ember, t.selected = t.ember, t.corner = ember.corner, t.plainCards = ember.plainCards, t.roundMap = ember.roundMap;
             t.hpMarks = ember.hpMarks, t.hpColours = ember.hpColours, t.pillPanels = ember.pillPanels, t.partyFrame = ember.partyFrame;
             t.mockupRows = ember.mockupRows, t.tileBand = ember.tileBand, t.tileRoom = ember.tileRoom, t.bandLine = ember.bandLine;
+            t.bandAspect = ember.bandAspect, t.partyArt = ember.partyArt, t.light = ember.light, t.accentInk = ember.accentInk;
+            t.progress = t.ember, t.hpMid = ember.hpMid, t.hpLow = ember.hpLow;
+            t.painting = ember.painting, t.partyScene = ember.partyScene, t.spark = ember.spark;
             if (theme == DockTheme::Metalworks)
             {
                 t.amber = Hex(0xc3c9caff), t.timestamp = Hex(0xbcc1bfff), t.tabIdle = Hex(0x1b1e1ff2), t.rowSep = Hex(0xc3c9ca14);
@@ -77,6 +100,32 @@ namespace farplaneui::ember
                 t.overflowFill = Hex(0x5cbde9e6), t.overflowEdge = Hex(0xa9e1f8ff), t.overflowText = Hex(0x0b1520ff);
                 t.plainCards = true;
                 t.tileBand = 18, t.tileRoom = 16, t.bandLine = false; // icicles, in Whitegate's band
+            }
+            if (theme == DockTheme::FlowerField || theme == DockTheme::MoonlitLake)
+            {
+                t.amber = Hex(0xffc56bff), t.timestamp = Hex(0xb5adbbff), t.tabIdle = Hex(0x0b1020f2), t.rowSep = Hex(0xf6ead214);
+                t.buffFill = Hex(0x060a16e6);
+                t.plainCards = true, t.pillPanels = true, t.accentInk = true, t.spark = true;
+                t.hpMarks = true, t.hpColours = true, t.hpMid = FromU32(kFarplaneHpMid), t.hpLow = FromU32(kFarplaneHpLow);
+                t.roundMap = ShowMapRing();
+                if (ShowPainting())
+                {
+                    t.painting = t.partyScene = true;
+                    t.tileRoom = 14; // the dock's contents start under the thread of light
+                    t.partyFrame = kFarplaneParty, t.partyArt = kFarplanePartyArt;
+                }
+            }
+            if (theme == DockTheme::FlowerField)
+            {
+                t.edge = Hex(0xffc56bd9), t.edgeDim = Hex(0xffc56b66), t.selected = FromU32(kFlowerFieldSelected), t.buffEdge = Hex(0xffc56b60);
+                // The accent is the colour of an HP warning, so what only fills up is gold.
+                t.progress = t.amber;
+                t.overflowFill = Hex(0xffa040e6), t.overflowEdge = Hex(0xffe0acff), t.overflowText = Hex(0x1a0d04ff);
+            }
+            if (theme == DockTheme::MoonlitLake)
+            {
+                t.edge = Hex(0x7fd6d0d9), t.edgeDim = Hex(0x7fd6d066), t.selected = FromU32(kMoonlitLakeSelected), t.buffEdge = Hex(0x7fd6d060);
+                t.overflowFill = Hex(0x7fd6d0e6), t.overflowEdge = Hex(0xc9f3efff), t.overflowText = Hex(0x06201fff);
             }
             if (theme != DockTheme::Modern)
                 return;
@@ -115,7 +164,7 @@ namespace farplaneui::ember
     {
         // Each dock theme's colours, in DockTheme's order.
         constexpr const style::Palette* kPresets[] = {&style::kEmberPalette, &style::kModernPalette, &style::kMetalworksPalette, &style::kWhitegatePalette,
-            &style::kWinterPalette};
+            &style::kWinterPalette, &style::kFlowerFieldPalette, &style::kMoonlitLakePalette};
         static_assert(std::size(kPresets) == kDockThemes, "a dock theme has no palette");
         auto Preset(DockTheme theme) -> const style::Palette&
         {
@@ -131,16 +180,13 @@ namespace farplaneui::ember
             return true;
         }
         static_assert(NamesApart(), "a dock theme and a mask palette share a name");
-        // WCAG contrast of two opaque colours. The sRGB curve is its usual cubic fit, as pow is not constexpr.
+        // WCAG contrast of two opaque colours.
         constexpr auto Luminance(ImU32 c) -> float
         {
-            const auto linear = [c](int shift) {
-                const float v = static_cast<float>((c >> shift) & 0xFF) / 255.0f;
-                return v * (v * (v * 0.305306f + 0.682171f) + 0.012523f);
-            };
-            return 0.2126f * linear(IM_COL32_R_SHIFT) + 0.7152f * linear(IM_COL32_G_SHIFT) + 0.0722f * linear(IM_COL32_B_SHIFT);
+            const auto channel = [c](int shift) { return static_cast<float>((c >> shift) & 0xFF) / 255.0f; };
+            return readable::Luminance(channel(IM_COL32_R_SHIFT), channel(IM_COL32_G_SHIFT), channel(IM_COL32_B_SHIFT));
         }
-        constexpr auto Contrast(ImU32 text, ImU32 under) -> float { return (Luminance(text) + 0.05f) / (Luminance(under) + 0.05f); }
+        constexpr auto Contrast(ImU32 a, ImU32 b) -> float { return readable::Contrast(Luminance(a), Luminance(b)); }
         // Metalworks' panel is lighter than the glass themes', so its text is checked on the panel's lightest steel.
         constexpr const style::Palette& kSteel = style::kMetalworksPalette;
         static_assert(Contrast(kSteel.ivory, kSteel.glassTop) >= 4.5f && Contrast(kSteel.muted, kSteel.glassTop) >= 4.5f &&
@@ -156,6 +202,17 @@ namespace farplaneui::ember
                       Contrast(kFrost.danger, kFrost.glassTop) >= 4.5f);
         static_assert(Contrast(kFrost.ember, kFrost.onEmber) >= 4.5f && Contrast(kFrost.ivory, kWinterSelected) >= 4.5f);
         static_assert(Contrast(kLacquer.ember, kLacquer.onEmber) >= 4.5f && Contrast(kLacquer.ivory, kWhitegateSelected) >= 4.5f);
+        // The darkest ground a light theme's text is drawn on. No theme here is light now; the next one sets its own.
+        constexpr ImU32 kFold = style::RGBA(0xF1, 0xDD, 0xC3);
+        // The Farplane themes share all but their accents.
+        constexpr const style::Palette& kDay = style::kFlowerFieldPalette;
+        constexpr const style::Palette& kMoon = style::kMoonlitLakePalette;
+        static_assert(Contrast(kDay.ivory, kDay.glassTop) >= 4.5f && Contrast(kDay.muted, kDay.glassTop) >= 4.5f && Contrast(kDay.dim, kDay.glassTop) >= 4.5f &&
+                      Contrast(kDay.danger, kDay.glassTop) >= 4.5f && Contrast(kDay.ember, kDay.glassTop) >= 4.5f && Contrast(kMoon.ember, kMoon.glassTop) >= 4.5f);
+        static_assert(Contrast(kDay.onEmber, kDay.ember) >= 4.5f && Contrast(kMoon.onEmber, kMoon.ember) >= 4.5f);
+        static_assert(Contrast(kDay.ivory, kFlowerFieldSelected) >= 4.5f && Contrast(kMoon.ivory, kMoonlitLakeSelected) >= 4.5f);
+        static_assert(Contrast(kDay.ivory, kDay.hp) >= 4.5f && Contrast(kDay.ivory, kFarplaneHpMid) >= 4.5f &&
+                      Contrast(kDay.ivory, kFarplaneHpLow) >= 4.5f);
         static_assert(Contrast(style::RGBA(0xFF, 0xFF, 0xFF), kLacquer.hp) >= 4.5f); // the HP number, on its bar
         auto ToU32(const Rgba& c) -> ImU32
         {
@@ -205,6 +262,50 @@ namespace farplaneui::ember
         return Hex(ThemeColour(g_dockTheme, rgba));
     }
 
+    namespace
+    {
+        int g_overWorld = 0; // OverWorlds alive
+    } // namespace
+    OverWorld::OverWorld(void) { ++g_overWorld; }
+    OverWorld::~OverWorld(void) { --g_overWorld; }
+    auto WorldIvory(void) -> Rgba
+    {
+        return Light() ? FromU32(style::kEmberPalette.ivory) : T().ivory;
+    }
+    auto Light(void) -> bool
+    {
+        return On() && T().light;
+    }
+    auto Readable(const Rgba& c) -> Rgba
+    {
+        if (!Light() || g_overWorld > 0)
+            return c;
+        const Rgba onAccent = FromU32(style::kOnEmber);
+        if (c.r == onAccent.r && c.g == onAccent.g && c.b == onAccent.b)
+            return c;
+        return readable::Darken(c, Luminance(kFold));
+    }
+    auto Ink(const Rgba& c) -> ImVec4
+    {
+        return ToVec4(Readable(c));
+    }
+    auto Ink(const ImVec4& c) -> ImVec4
+    {
+        return Ink(Rgba{c.x, c.y, c.z, c.w});
+    }
+    auto OnAccent(void) -> Rgba
+    {
+        return T().accentInk ? FromU32(style::kOnEmber) : T().ivory;
+    }
+    auto TextShadow(void) -> Rgba
+    {
+        if (!Light())
+            return Rgba{0, 0, 0, 210.0f / 255.0f};
+        Rgba halo = FromU32(style::kOnEmber); // the paper, which Readable leaves alone
+        halo.a    = 0.55f;
+        return halo;
+    }
+
     auto Tex(Context& ctx, const char* name, UINT* w, UINT* h) -> IDirect3DTexture8*
     {
         if (ctx.textures == nullptr)
@@ -248,33 +349,128 @@ namespace farplaneui::ember
     }
     namespace
     {
+        // The panel a band is for: the dock and the chat's panel carry the theme's wordmark, the party's its figures.
+        enum class BandOn : uint8_t { Other, Dock, Party, PartyFrame };
+        auto BandHeight(BandOn on) -> float { return on == BandOn::PartyFrame && T().partyArt > 0 ? T().partyArt : T().tileBand; }
+
+        const Rgba kAsDrawn{1, 1, 1, 1};
+
+        // The moon over the lake along the top of panel r, `h` tall: the middle of a wide picture.
+        template <class Emit>
+        void PartyScene(Context& ctx, const Rect& r, float h, Emit&& emit)
+        {
+            IDirect3DTexture8* art = h >= 1.0f ? Tex(ctx, "party_art") : nullptr;
+            const float edge = std::max(1.0f, std::floor(T().scale)), w = r.w - 2 * edge;
+            if (art == nullptr || w <= 0)
+                return;
+            const float half = std::min(0.5f, 0.5f * w / (h * tileband::kPartyAspect));
+            emit(SpriteQuad{art, r.x + edge, r.y + edge, w, h, 0.5f - half, 0, 0.5f + half, 1, kAsDrawn});
+        }
+
+        // The same picture in r, along the bottom of the party's panel: its top fades in, and a lower r shows less of the sky.
+        template <class Emit>
+        void PartySceneUnder(Context& ctx, const Rect& r, Emit&& emit)
+        {
+            IDirect3DTexture8* art = r.w > 0 && r.h > 0 ? Tex(ctx, "party_art") : nullptr;
+            if (art == nullptr)
+                return;
+            constexpr float kEnd = 0.85f; // the lake, before the picture has melted away
+            const float whole = T().S(T().partyArt) / kEnd, half = std::min(0.5f, 0.5f * r.w / (whole * tileband::kPartyAspect));
+            const float y0 = std::floor(r.y), y1 = std::floor(r.y + r.h), step = std::max(1.0f, std::round(T().S(2)));
+            constexpr int kSteps = 14;
+            const auto strip = [&](float a, float b, float alpha) {
+                const auto v = [&](float y) { return kEnd - (y1 - y) / whole; };
+                emit(SpriteQuad{art, r.x, a, r.w, b - a, 0.5f - half, std::max(0.0f, v(a)), 0.5f + half, v(b), Rgba{1, 1, 1, alpha}});
+            };
+            for (int i = 0; i < kSteps; ++i)
+                strip(y0 + static_cast<float>(i) * step, y0 + static_cast<float>(i + 1) * step, (static_cast<float>(i) + 0.5f) / kSteps);
+            strip(y0 + kSteps * step, y1, 1.0f);
+        }
+
+        // The landscape that rises out of the top of `dock`, its ends faded out, and the emblem on it.
+        template <class Emit>
+        void DockPainting(Context& ctx, const Rect& dock, Emit&& emit)
+        {
+            const Theme& t = T();
+            IDirect3DTexture8* art = Tex(ctx, "dock_painting");
+            const float above = std::round(t.S(tileband::kPaintingAbove)), h = above + std::round(t.S(tileband::kPaintingInside));
+            if (art == nullptr || dock.w < 2 * above)
+                return;
+            constexpr int kSteps = 12;
+            const float x0 = std::round(dock.x), x1 = std::round(dock.x + dock.w), y = std::round(dock.y) - above;
+            const float step = std::max(1.0f, std::round(t.S(4))), fade = step * kSteps;
+            // Each strip is a window on the same picture, so they meet without seams.
+            const auto strip = [&](float a, float b, float alpha) {
+                tileband::Mirrored(x0, x1, std::round(h * tileband::kPaintingAspect), [&](const tileband::Piece& p) {
+                    const float from = std::max(a, p.x), to = std::min(b, p.x + p.w);
+                    if (to <= from)
+                        return;
+                    const auto u = [&](float x) { return p.u0 + (p.u1 - p.u0) * (x - p.x) / p.w; };
+                    emit(SpriteQuad{art, from, y, to - from, h, u(from), 0, u(to), 1, Rgba{1, 1, 1, alpha}});
+                });
+            };
+            for (int i = 0; i < kSteps; ++i)
+            {
+                const float in = static_cast<float>(i) * step, alpha = (static_cast<float>(i) + 0.5f) / kSteps;
+                strip(x0 + in, x0 + in + step, alpha);
+                strip(x1 - in - step, x1 - in, alpha);
+            }
+            strip(x0 + fade, x1 - fade, 1.0f);
+            // The emblem, clear of the compass and the bars that stand on the painting too, wherever the player has them.
+            const Layout& L = ctx.layout;
+            Rect ribbon     = ctx.compassRibbon;
+            if (ribbon.w > 0)
+                ribbon.w = std::max(ribbon.w, x1 - ribbon.x); // all of its line, or a short zone name would let the emblem drop
+            const Rect taken[] = {ctx.compassRose, ribbon, L.targetbar, L.ticks, L.points};
+            const Rect spot    = dockgeo::ClearSpot(Rect{x0 + t.S(14), y, x1 - x0 - 2 * t.S(14), above}, t.S(84), t.S(48), t.S(8), taken);
+            if (IDirect3DTexture8* mark = spot.w > 0 ? Tex(ctx, "band_mark") : nullptr; mark != nullptr)
+                emit(SpriteQuad{mark, std::floor(spot.x), std::floor(spot.y), std::floor(spot.w), std::floor(spot.h), 0, 0, 1, 1, kAsDrawn});
+        }
+
         // The band of tiles on panel r as quads, for the dock's sprites and ImGui alike: emit(SpriteQuad) for each tile and
         // for the line under them. On whole pixels, so the tiles show no seams.
         template <class Emit>
-        void BandQuads(Context& ctx, const Rect& r, float inset, float k, Emit&& emit)
+        void BandQuads(Context& ctx, const Rect& r, float inset, float k, BandOn on, Emit&& emit)
         {
             const Theme& t = T();
             IDirect3DTexture8* tile = t.tileBand > 0 ? Tex(ctx, "band_tile") : nullptr;
             if (tile == nullptr)
                 return;
-            const float edge = std::round(inset * k), h = std::round(t.tileBand * k);
+            const float edge = std::round(inset * k), h = std::round(BandHeight(on) * k);
             const float x0 = std::round(r.x) + edge, x1 = std::round(r.x + r.w) - edge, y = std::round(r.y) + edge;
             if (x1 <= x0 || edge + h > r.h)
                 return;
-            tileband::Cover(x0, x1, h * 2, [&](const tileband::Piece& p) { emit(SpriteQuad{tile, p.x, y, p.w, h, p.u0, 0, p.u1, 1, Rgba{1, 1, 1, 1}}); });
+            const Rgba white{1, 1, 1, 1};
+            const auto piece = [&](const tileband::Piece& p) { emit(SpriteQuad{tile, p.x, y, p.w, h, p.u0, 0, p.u1, 1, white}); };
+            if (t.bandAspect <= 2.0f)
+                tileband::Cover(x0, x1, h * 2, piece);
+            else
+            {
+                // A picture lies still on the screen, so panels side by side show one landscape.
+                tileband::Run(x0, x1, 0.0f, h * t.bandAspect, piece);
+                // The figures end the party's panel at its right, twice as wide as tall; the wordmark starts the dock, eight times.
+                if (on == BandOn::Party || on == BandOn::PartyFrame)
+                {
+                    if (IDirect3DTexture8* art = h * 2 <= x1 - x0 ? Tex(ctx, "party_art") : nullptr; art != nullptr)
+                        emit(SpriteQuad{art, x1 - h * 2, y, h * 2, h, 0, 0, 1, 1, white});
+                }
+                else if (on == BandOn::Dock && h * 8 <= x1 - x0)
+                    if (IDirect3DTexture8* mark = Tex(ctx, "band_mark"); mark != nullptr)
+                        emit(SpriteQuad{mark, x0, y, h * 8, h, 0, 0, 1, 1, white});
+            }
             if (ctx.white != nullptr && t.bandLine)
                 emit(SpriteQuad{ctx.white, x0, y + h, x1 - x0, std::max(1.0f, std::floor(k)), 0, 0, 1, 1, t.ember});
         }
     } // namespace
     void TileBand(Context& ctx, host::Gui* gui, const ImVec2& pos, const ImVec2& size, float inset, float k)
     {
-        BandQuads(ctx, Rect{pos.x, pos.y, size.x, size.y}, inset, k, [&](const SpriteQuad& q) {
+        BandQuads(ctx, Rect{pos.x, pos.y, size.x, size.y}, inset, k, BandOn::Other, [&](const SpriteQuad& q) {
             ui::ImageAt(gui, q.tex, ImVec2(q.x, q.y), ImVec2(q.w, q.h), ImVec2(q.u0, q.v0), ImVec2(q.u1, q.v1), q.color);
         });
     }
-    auto TileBandBottom(float inset, float k) -> float
+    auto TileBandBottom(float inset, float k, bool partyFrame) -> float
     {
-        return T().tileBand > 0 ? std::round(inset * k) + std::round(T().tileBand * k) + std::max(1.0f, std::floor(k)) : 0.0f;
+        return BandHeight(partyFrame ? BandOn::PartyFrame : BandOn::Other) > 0 ? std::round(inset * k) + std::round(BandHeight(partyFrame ? BandOn::PartyFrame : BandOn::Other) * k) + std::max(1.0f, std::floor(k)) : 0.0f;
     }
     void Pill(Context& ctx, host::Gui* gui, const ImVec2& pos, const ImVec2& size, const Rgba& tint, float alpha)
     {
@@ -385,6 +581,14 @@ namespace farplaneui::ember
             const float dst = Modern() ? T().S(src * kMockup) : T().S(11);
             ui::NineSlice(gui, t, tw, th, pos, size, src, std::min(dst, std::min(size.x, size.y) * 0.5f), Rgba{1, 1, 1, 1});
         }
+    }
+    void Spark(Context& ctx, host::Gui* gui, const ImVec2& pos, const ImVec2& size, float frac)
+    {
+        IDirect3DTexture8* t = On() && T().spark && frac > 0.0f ? Tex(ctx, "spark") : nullptr;
+        if (t == nullptr)
+            return;
+        const float d = std::floor(size.y * 3.0f), x = pos.x + size.x * std::min(frac, 1.0f);
+        ui::ImageAt(gui, t, ImVec2(std::floor(x - d * 0.5f), std::floor(pos.y + (size.y - d) * 0.5f)), ImVec2(d, d), ImVec2(0, 0), ImVec2(1, 1), Rgba{1, 1, 1, 1});
     }
     auto MapPlate(Context& ctx, float side) -> IDirect3DTexture8*
     {
@@ -516,7 +720,7 @@ namespace farplaneui::ember
     void Text(host::Gui* gui, const ImVec2& pos, const Rgba& c, const char* s)
     {
         gui->SetCursorScreenPos(pos);
-        gui->TextColored(ToVec4(c), "%s", s);
+        gui->TextColored(Ink(c), "%s", s);
     }
     void TextRight(host::Gui* gui, float right, float y, const Rgba& c, const char* s)
     {
@@ -530,10 +734,15 @@ namespace farplaneui::ember
     namespace
     {
         uint32_t g_panelsDrawn = 0, g_panelsDrawnLast = 0; // a bit per PanelFrames index
+        int g_partyRows = style::partyRow::membersMax;
     } // namespace
     void MarkPanelDrawn(size_t i)
     {
         g_panelsDrawn |= 1u << i;
+    }
+    void SetPartyRows(int rows)
+    {
+        g_partyRows = rows;
     }
 
     auto PanelFrames(const Layout& L) -> std::array<Rect, 5>
@@ -587,12 +796,27 @@ namespace farplaneui::ember
         if (L.panels)
         {
             // Each panel in the dock's art, tiles and all. No dividers: nothing is side by side in one frame.
+            const auto push = [&](const SpriteQuad& q) { out.push_back(q); };
+            constexpr size_t kChat = 0, kParty = 3;
             for (size_t i = 0; i < panels.size(); ++i)
             {
                 if (!(g_panelsDrawnLast & (1u << i)))
                     continue;
                 frame(panels[i]);
-                BandQuads(ctx, panels[i], kArtEdge, t.scale, [&](const SpriteQuad& q) { out.push_back(q); });
+                if (i == kParty && t.partyScene)
+                {
+                    // Not on top of the panel, where the target, resting and XP bars are.
+                    const auto rows = style::LayoutPartyArea(ImVec2(L.party.x, L.party.y), ImVec2(L.party.x + L.party.w, L.party.y + L.party.h), t.scale);
+                    PartySceneUnder(ctx, dockgeo::UnderRows(panels[i], rows.RowTop(g_partyRows), std::max(1.0f, std::floor(t.scale)), t.S(4), t.S(t.partyArt), t.S(48)), push);
+                }
+                if (IDirect3DTexture8* mark = i == kChat && t.painting ? Tex(ctx, "band_mark") : nullptr; mark != nullptr)
+                {
+                    // The emblem, faint enough to read chat over.
+                    const Rect& r = panels[i];
+                    const float d = std::floor(std::min(r.h * 0.6f, r.w * 0.3f));
+                    push(SpriteQuad{mark, std::floor(r.x + r.w - d - t.S(16)), std::floor(r.y + (r.h - d) * 0.5f), d, d, 0, 0, 1, 1, Rgba{1, 1, 1, 0.2f}});
+                }
+                BandQuads(ctx, panels[i], kArtEdge, t.scale, i == 0 ? BandOn::Dock : i == 3 ? BandOn::Party : BandOn::Other, push);
             }
             return;
         }
@@ -603,7 +827,11 @@ namespace farplaneui::ember
             g = pf, tw = pw, th = ph;
         frame(L.partyFrame);
         for (const Rect* r : {&L.dock, &L.partyFrame})
-            BandQuads(ctx, *r, kArtEdge, t.scale, [&](const SpriteQuad& q) { out.push_back(q); });
+            BandQuads(ctx, *r, kArtEdge, t.scale, r == &L.dock ? BandOn::Dock : BandOn::PartyFrame, [&](const SpriteQuad& q) { out.push_back(q); });
+        if (t.painting)
+            DockPainting(ctx, L.dock, [&](const SpriteQuad& q) { out.push_back(q); });
+        if (t.partyScene && L.partyFrame.w > 0)
+            PartyScene(ctx, L.partyFrame, std::floor(t.S(t.partyArt)), [&](const SpriteQuad& q) { out.push_back(q); });
         // Dividers between the dock modules. The baked brass rule when it is installed.
         const float G = t.S(t.gap), y0 = L.chat.y + t.S(t.dividerInset), y1 = L.chat.y + L.chat.h - t.S(t.dividerInset);
         // With the party out of the dock, the DPS meter meets the equipment: no rule for the buff lane.
